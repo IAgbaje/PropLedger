@@ -1,7 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useRentalStore } from '../context/RentalStore';
-import type { RentCycle, UnitOccupancyStatus, UnitType } from '../types/rental';
+import {
+  formatUnitSummaryLabel,
+  inferApartmentCategoryFromUnitType,
+  syncLegacyUnitType,
+} from '../data/unitStructures';
+import type {
+  ApartmentCategory,
+  RentCycle,
+  UnitOccupancyStatus,
+  UnitType,
+} from '../types/rental';
 import { formatNaira, formatTenantName, parseCurrencyValue } from '../utils/format';
 import {
   getActiveTenantAgreement,
@@ -9,6 +19,7 @@ import {
   getTenantDeletionImpact,
   getUnitDeletionImpact,
 } from '../utils/portfolioEdits';
+import { ApartmentClassificationFields } from './ApartmentClassificationFields';
 import { CurrencyInput } from './CurrencyInput';
 
 const UNIT_TYPES: UnitType[] = [
@@ -40,6 +51,9 @@ export function EditTenantModal({
   const [lateCycles, setLateCycles] = useState('0');
   const [notes, setNotes] = useState('');
   const [selectedUnitId, setSelectedUnitId] = useState<string>('__VACATE__');
+  const [unitApCategory, setUnitApCategory] = useState<ApartmentCategory>('Residential');
+  const [unitApType, setUnitApType] = useState('');
+  const [unitFeatures, setUnitFeatures] = useState<string[]>([]);
   const [rentCycle, setRentCycle] = useState<RentCycle>('Yearly');
   const [agreedRent, setAgreedRent] = useState('');
   const [securityLevy, setSecurityLevy] = useState('');
@@ -48,6 +62,15 @@ export function EditTenantModal({
   const [dueDate, setDueDate] = useState('');
   const [replaceOccupant, setReplaceOccupant] = useState(false);
   const [error, setError] = useState('');
+
+  const syncClassificationFromUnit = (unitIdToSync: string) => {
+    if (unitIdToSync === '__VACATE__') return;
+    const u = state.units.find((item) => item.id === unitIdToSync);
+    if (!u) return;
+    setUnitApCategory(u.apartmentCategory ?? inferApartmentCategoryFromUnitType(u.type));
+    setUnitApType(u.apartmentType || '');
+    setUnitFeatures(Array.isArray(u.features) ? u.features : []);
+  };
 
   useEffect(() => {
     if (!tenant) return;
@@ -61,6 +84,7 @@ export function EditTenantModal({
 
     if (activeAg) {
       setSelectedUnitId(activeAg.unitId);
+      syncClassificationFromUnit(activeAg.unitId);
       setRentCycle(activeAg.rentCycle);
       setAgreedRent(String(activeAg.agreedRent));
       setSecurityLevy(String(activeAg.securityLevy));
@@ -69,6 +93,9 @@ export function EditTenantModal({
       setDueDate(activeAg.dueDate);
     } else {
       setSelectedUnitId('__VACATE__');
+      setUnitApCategory('Residential');
+      setUnitApType('');
+      setUnitFeatures([]);
       setRentCycle(state.settings.defaultRentCycle);
       setAgreedRent('');
       setSecurityLevy(String(state.settings.securityLevyAmount));
@@ -82,6 +109,11 @@ export function EditTenantModal({
   }, [tenant?.id, activeAg?.id, state.referenceDate, state.settings.defaultRentCycle, state.settings.securityLevyAmount]);
 
   if (!tenantId || !tenant) return null;
+
+  const selectedUnitObj =
+    selectedUnitId !== '__VACATE__'
+      ? state.units.find((u) => u.id === selectedUnitId)
+      : undefined;
 
   const conflictingAg =
     selectedUnitId !== '__VACATE__'
@@ -118,6 +150,13 @@ export function EditTenantModal({
       endDate,
       dueDate,
       replaceExistingOccupant: replaceOccupant,
+      unitClassification: isVacating
+        ? undefined
+        : {
+            apartmentCategory: unitApCategory,
+            apartmentType: unitApType,
+            features: unitFeatures,
+          },
     });
 
     if (!res.ok) {
@@ -281,13 +320,15 @@ export function EditTenantModal({
             </h4>
             <div>
               <label htmlFor="edit-tenant-unit" className="block hig-caption mb-1.5">
-                Assigned Unit
+                Assigned Unit (Room / Shop Code)
               </label>
               <select
                 id="edit-tenant-unit"
                 value={selectedUnitId}
                 onChange={(e) => {
-                  setSelectedUnitId(e.target.value);
+                  const nextId = e.target.value;
+                  setSelectedUnitId(nextId);
+                  syncClassificationFromUnit(nextId);
                   setReplaceOccupant(false);
                 }}
                 className="hig-input w-full"
@@ -308,12 +349,29 @@ export function EditTenantModal({
                       : u.occupancyStatus;
                   return (
                     <option key={u.id} value={u.id}>
-                      {u.code} · {u.name} ({suffix})
+                      {formatUnitSummaryLabel(u)} ({suffix})
                     </option>
                   );
                 })}
               </select>
             </div>
+
+            {selectedUnitId !== '__VACATE__' && (
+              <ApartmentClassificationFields
+                key={selectedUnitId}
+                idPrefix="edit-tenant-unit"
+                apartmentCategory={unitApCategory}
+                apartmentType={unitApType}
+                features={unitFeatures}
+                title={`Apartment Type & Features${selectedUnitObj ? ` · ${selectedUnitObj.code}` : ''}`}
+                subtitle="Select Residential or Commercial, assign the actual apartment type, and choose its features."
+                onChange={(next) => {
+                  setUnitApCategory(next.apartmentCategory);
+                  setUnitApType(next.apartmentType);
+                  setUnitFeatures(next.features);
+                }}
+              />
+            )}
 
             {conflictingTenant && (
               <label
@@ -585,6 +643,9 @@ export function EditUnitOccupantModal({
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [type, setType] = useState<UnitType>('Room');
+  const [apartmentCategory, setApartmentCategory] = useState<ApartmentCategory>('Residential');
+  const [apartmentType, setApartmentType] = useState('');
+  const [features, setFeatures] = useState<string[]>([]);
   const [floorOrWing, setFloorOrWing] = useState('');
   const [occupancyStatus, setOccupancyStatus] = useState<UnitOccupancyStatus>('Vacant');
   const [notes, setNotes] = useState('');
@@ -612,6 +673,9 @@ export function EditUnitOccupantModal({
     setCode(unit.code);
     setName(unit.name);
     setType(unit.type);
+    setApartmentCategory(unit.apartmentCategory ?? inferApartmentCategoryFromUnitType(unit.type));
+    setApartmentType(unit.apartmentType || '');
+    setFeatures(Array.isArray(unit.features) ? unit.features : []);
     setFloorOrWing(unit.floorOrWing);
     setOccupancyStatus(unit.occupancyStatus);
     setNotes(unit.notes || '');
@@ -654,6 +718,9 @@ export function EditUnitOccupantModal({
       code,
       name,
       type,
+      apartmentCategory,
+      apartmentType,
+      features,
       floorOrWing,
       occupancyStatus,
       notes,
@@ -751,7 +818,7 @@ export function EditUnitOccupantModal({
               </div>
               <div>
                 <label htmlFor="edit-unit-type" className="block hig-caption mb-1.5">
-                  Unit Type
+                  Reporting Category (Legacy)
                 </label>
                 <select
                   id="edit-unit-type"
@@ -769,7 +836,7 @@ export function EditUnitOccupantModal({
             </div>
             <div>
               <label htmlFor="edit-unit-name" className="block hig-caption mb-1.5">
-                Unit Name
+                Unit Display Name
               </label>
               <input
                 id="edit-unit-name"
@@ -780,6 +847,21 @@ export function EditUnitOccupantModal({
                 required
               />
             </div>
+            <ApartmentClassificationFields
+              key={unit.id}
+              idPrefix="edit-unit"
+              apartmentCategory={apartmentCategory}
+              apartmentType={apartmentType}
+              features={features}
+              onChange={(next) => {
+                setApartmentCategory(next.apartmentCategory);
+                setApartmentType(next.apartmentType);
+                setFeatures(next.features);
+                setType((prev) =>
+                  syncLegacyUnitType(prev, next.apartmentCategory, next.apartmentType)
+                );
+              }}
+            />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="edit-unit-wing" className="block hig-caption mb-1.5">

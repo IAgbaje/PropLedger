@@ -18,7 +18,36 @@ export const WORKSPACE_SUBCOLLECTIONS = [
   'auditLogs',
 ] as const;
 
+export const VIEWER_READABLE_SUBCOLLECTIONS = [
+  'units',
+  'tenants',
+  'agreements',
+  'obligations',
+  'payments',
+  'receiptRequests',
+] as const;
+
 export type WorkspaceSubcollection = (typeof WORKSPACE_SUBCOLLECTIONS)[number];
+
+export function isViewerReadableSubcollection(sub: WorkspaceSubcollection): boolean {
+  return (VIEWER_READABLE_SUBCOLLECTIONS as readonly string[]).includes(sub);
+}
+
+export function sanitizeViewerEmails(emails: unknown): string[] {
+  if (!Array.isArray(emails)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of emails) {
+    if (typeof item !== 'string') continue;
+    const normalized = item.trim().toLowerCase().slice(0, 254);
+    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) continue;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length >= 25) break;
+  }
+  return out;
+}
 
 export const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -117,7 +146,8 @@ export function sanitizeEntityForFirestore<T extends Record<string, unknown>>(
   collectionName: WorkspaceSubcollection,
   rawRecord: T,
   ownerUid: string,
-  syncedAtMarker: unknown
+  syncedAtMarker: unknown,
+  viewerEmails?: string[]
 ): Record<string, unknown> {
   const base = stripUndefined({ ...rawRecord }) as Record<string, unknown>;
   const safeId = truncateString(base.id, 128);
@@ -131,6 +161,17 @@ export function sanitizeEntityForFirestore<T extends Record<string, unknown>>(
         code: truncateString(base.code, 64) || safeId,
         name: truncateString(base.name, 120) || safeId,
         type: base.type,
+        apartmentCategory:
+          base.apartmentCategory === 'Residential' || base.apartmentCategory === 'Commercial'
+            ? base.apartmentCategory
+            : undefined,
+        apartmentType: optStr(base.apartmentType, 120),
+        features: Array.isArray(base.features)
+          ? base.features
+              .map((f) => truncateString(f, 80).trim())
+              .filter(Boolean)
+              .slice(0, 20)
+          : undefined,
         floorOrWing: truncateString(base.floorOrWing, 80),
         occupancyStatus: base.occupancyStatus,
         notes: optStr(base.notes, 1000),
@@ -403,16 +444,22 @@ export function sanitizeEntityForFirestore<T extends Record<string, unknown>>(
 
   return {
     ...stripUndefined(doc),
+    ...(isViewerReadableSubcollection(collectionName)
+      ? { viewerEmails: sanitizeViewerEmails(viewerEmails) }
+      : {}),
     ownerUid,
     syncedAt: syncedAtMarker,
   };
 }
 
-export function stripSyncMetadata<T extends Record<string, unknown>>(docData: T): Omit<T, 'ownerUid' | 'syncedAt'> {
+export function stripSyncMetadata<T extends Record<string, unknown>>(
+  docData: T
+): Omit<T, 'ownerUid' | 'syncedAt' | 'viewerEmails'> {
   const clone = { ...docData };
   delete clone.ownerUid;
   delete clone.syncedAt;
-  return clone as Omit<T, 'ownerUid' | 'syncedAt'>;
+  delete clone.viewerEmails;
+  return clone as Omit<T, 'ownerUid' | 'syncedAt' | 'viewerEmails'>;
 }
 
 export function computeSubcollectionDiff<T extends { id: string }>(
@@ -455,6 +502,12 @@ export function hasWorkspaceRootChanged(prev: RentalAppState, next: RentalAppSta
   if (
     JSON.stringify(stripUndefined(prev.settings)) !==
     JSON.stringify(stripUndefined(next.settings))
+  ) {
+    return true;
+  }
+  if (
+    JSON.stringify(sanitizeViewerEmails(prev.viewerEmails)) !==
+    JSON.stringify(sanitizeViewerEmails(next.viewerEmails))
   ) {
     return true;
   }

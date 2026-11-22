@@ -11,6 +11,7 @@ export const SEED_STATE: RentalAppState = {
     managerName: 'Ibraheem Agbaje',
     managerEmail: 'theibraheemagbaje@gmail.com',
   },
+  viewerEmails: [],
   units: [
     // Residential Rooms & Bedroom Suites
     { id: 'u-1', code: 'Room 1', name: 'Room 1 (Single Room)', type: 'Room', floorOrWing: 'Residential Block', occupancyStatus: 'Occupied' },

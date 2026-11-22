@@ -1,5 +1,21 @@
 import type { Agreement, Tenant, Unit } from '../types/rental';
 
+function unitSearchHaystack(unit: Unit): string {
+  return [
+    unit.code,
+    unit.name,
+    unit.type,
+    unit.apartmentCategory,
+    unit.apartmentType,
+    ...(unit.features || []),
+    unit.floorOrWing,
+    unit.occupancyStatus,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
+
 export function filterTenantsByQuery(
   tenants: Tenant[],
   agreements: Agreement[],
@@ -17,7 +33,7 @@ export function filterTenantsByQuery(
     return tenantAgreements.some((ag) => {
       const unit = units.find((u) => u.id === ag.unitId);
       if (!unit) return false;
-      return `${unit.code} ${unit.name} ${unit.type} ${unit.floorOrWing}`.toLowerCase().includes(q);
+      return unitSearchHaystack(unit).includes(q);
     });
   });
 }
@@ -32,8 +48,7 @@ export function filterUnitsByQuery(
   if (!q) return units;
 
   return units.filter((u) => {
-    const unitText = `${u.code} ${u.name} ${u.type} ${u.floorOrWing} ${u.occupancyStatus}`.toLowerCase();
-    if (unitText.includes(q)) return true;
+    if (unitSearchHaystack(u).includes(q)) return true;
 
     const activeAg = agreements.find((a) => a.unitId === u.id && a.status === 'Active');
     if (!activeAg) return false;
@@ -56,9 +71,7 @@ export function filterAgreementsByQuery(
     const unit = units.find((u) => u.id === ag.unitId);
     const tenant = tenants.find((t) => t.id === ag.tenantId);
     const haystack = [
-      unit?.code,
-      unit?.name,
-      unit?.type,
+      unit ? unitSearchHaystack(unit) : '',
       tenant ? `${tenant.firstName} ${tenant.lastName}` : '',
       tenant?.alias,
       tenant?.phone,

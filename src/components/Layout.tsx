@@ -4,8 +4,10 @@ import {
   Banknote,
   Bell,
   Building2,
+  Eye,
   FileCheck2,
   LayoutDashboard,
+  LogOut,
   Menu,
   MessageSquareText,
   Moon,
@@ -17,6 +19,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { useIntegrations } from '../context/IntegrationContext';
 import { useRentalStore, type NavTab } from '../context/RentalStore';
 import { useTheme } from '../context/ThemeContext';
 import { shouldShowGlobalRecordPayment } from '../utils/headerActions';
@@ -33,6 +36,10 @@ interface NavItem {
 export function Layout({ children }: { children: React.ReactNode }) {
   const {
     state,
+    workspaceRole,
+    viewerPreviewMode,
+    setViewerPreviewMode,
+    isReadOnlyViewer,
     activeTab,
     setActiveTab,
     summaryMetrics,
@@ -40,6 +47,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     setOpenRecordPaymentModal,
     setPreselectedTenantForPayment,
   } = useRentalStore();
+  const { gmailUser, disconnectGmail } = useIntegrations();
 
   const { resolvedTheme, toggleTheme, textScale, setTextScale } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -248,13 +256,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex overflow-x-hidden">
-      {/* Desktop Persistent Sidebar */}
-      <aside className="hidden lg:block w-[264px] shrink-0 sticky top-0 h-screen">
-        {sidebarContent}
-      </aside>
+      {/* Desktop Persistent Sidebar (Admin Mode Only) */}
+      {!isReadOnlyViewer && (
+        <aside className="hidden lg:block w-[264px] shrink-0 sticky top-0 h-screen">
+          {sidebarContent}
+        </aside>
+      )}
 
-      {/* Mobile / Tablet Slide-Over All-Destinations Drawer */}
-      {mobileMenuOpen && (
+      {/* Mobile / Tablet Slide-Over All-Destinations Drawer (Admin Mode Only) */}
+      {!isReadOnlyViewer && mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
             className="fixed inset-0 bg-black/35 backdrop-blur-[4px] transition-opacity"
@@ -281,32 +291,60 @@ export function Layout({ children }: { children: React.ReactNode }) {
           }}
         >
           <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden hig-touch-icon -ml-1.5"
-              aria-label="Open navigation menu"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="hidden sm:inline text-[0.875rem] font-medium text-[var(--ink-tertiary)] whitespace-nowrap">
-                {state.property.name}
-              </span>
-              <span
-                className="hidden sm:inline text-[var(--ink-tertiary)] opacity-45"
-                aria-hidden="true"
+            {!isReadOnlyViewer && (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden hig-touch-icon -ml-1.5"
+                aria-label="Open navigation menu"
               >
-                /
-              </span>
-              <h2 className="text-[1rem] sm:text-[1.0625rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
-                {currentNav.label}
-              </h2>
+                <Menu className="w-5 h-5" />
+              </button>
+            )}
+            <div className="flex items-center gap-2 min-w-0">
+              {isReadOnlyViewer ? (
+                <>
+                  <span className="font-semibold text-[0.9375rem] text-[var(--ink-primary)] whitespace-nowrap">
+                    PropLedger
+                  </span>
+                  <span className="text-[var(--ink-tertiary)] opacity-45" aria-hidden="true">
+                    /
+                  </span>
+                  <h2 className="text-[0.9375rem] sm:text-[1.0625rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
+                    {state.property.name}
+                  </h2>
+                  <span
+                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[0.75rem] font-semibold shrink-0"
+                    style={{
+                      backgroundColor: 'var(--status-neutral-bg)',
+                      color: 'var(--status-neutral-ink)',
+                    }}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Read-Only View</span>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="hidden sm:inline text-[0.875rem] font-medium text-[var(--ink-tertiary)] whitespace-nowrap">
+                    {state.property.name}
+                  </span>
+                  <span
+                    className="hidden sm:inline text-[var(--ink-tertiary)] opacity-45"
+                    aria-hidden="true"
+                  >
+                    /
+                  </span>
+                  <h2 className="text-[1rem] sm:text-[1.0625rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
+                    {currentNav.label}
+                  </h2>
+                </>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {state.settings.globalNotificationsPaused && (
+            {!isReadOnlyViewer && state.settings.globalNotificationsPaused && (
               <button
                 type="button"
                 onClick={() => setActiveTab('notifications')}
@@ -318,6 +356,41 @@ export function Layout({ children }: { children: React.ReactNode }) {
               >
                 Notifications Paused
               </button>
+            )}
+
+            {workspaceRole === 'admin' && (
+              <button
+                type="button"
+                onClick={() => setViewerPreviewMode(!viewerPreviewMode)}
+                className="hig-btn-secondary !min-h-[38px] !px-2.5 sm:!px-3 !text-[0.8125rem] whitespace-nowrap shrink-0"
+                aria-label={viewerPreviewMode ? 'Exit Read-Only Preview' : 'Read-Only View'}
+                title={
+                  viewerPreviewMode
+                    ? 'Return to full Admin Workspace'
+                    : 'Preview non-administrative Read-Only View'
+                }
+              >
+                <Eye className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">
+                  {viewerPreviewMode ? 'Exit Read-Only Preview' : 'Read-Only View'}
+                </span>
+              </button>
+            )}
+
+            {workspaceRole === 'viewer' && gmailUser && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="hidden md:inline text-[0.75rem] text-[var(--ink-tertiary)] truncate max-w-[180px]">
+                  {gmailUser.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void disconnectGmail()}
+                  className="hig-btn-secondary !min-h-[38px] !px-2.5 !text-[0.8125rem] whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
             )}
 
             <button
@@ -334,7 +407,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               )}
             </button>
 
-            {showGlobalRecordPayment && (
+            {!isReadOnlyViewer && showGlobalRecordPayment && (
               <button
                 type="button"
                 onClick={handleOpenQuickPayment}
@@ -350,68 +423,74 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </header>
 
         {/* Breathable Content Container with bottom tab bar clearance */}
-        <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 pt-5 pb-24 lg:py-8 max-w-[1440px] w-full mx-auto">
+        <main
+          className={`flex-1 min-w-0 px-4 sm:px-6 lg:px-8 pt-5 ${
+            isReadOnlyViewer ? 'pb-10 lg:py-8' : 'pb-24 lg:py-8'
+          } max-w-[1440px] w-full mx-auto`}
+        >
           {children}
         </main>
       </div>
 
-      {/* Apple HIG Fixed Mobile Bottom Tab Bar (< 1024px) */}
-      <nav
-        aria-label="Quick mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-2xl pb-safe"
-        style={{
-          backgroundColor: 'var(--bg-glass)',
-          borderColor: 'var(--border-hairline)',
-        }}
-      >
-        <div className="grid grid-cols-5 items-center h-[54px] max-w-xl mx-auto px-1">
-          {primaryBottomTabs.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectNav(item.id)}
-                aria-current={isActive ? 'page' : undefined}
-                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 rounded-xl transition-colors duration-200 active:scale-95 ${
-                  isActive ? 'text-[var(--accent-ink)]' : 'text-[var(--ink-tertiary)]'
-                }`}
-              >
-                <span className="relative inline-flex items-center justify-center">
-                  <Icon className="w-[20px] h-[20px]" />
-                  {item.badge !== undefined && (
-                    <span
-                      className="absolute -top-1.5 -right-3.5 min-w-[17px] h-[17px] px-1 rounded-full text-[0.625rem] font-mono-nums font-bold flex items-center justify-center leading-none ring-2 ring-[var(--bg-surface)]"
-                      style={{
-                        backgroundColor: 'var(--status-danger-ink)',
-                        color: '#FFFFFF',
-                      }}
-                    >
-                      {item.badge}
-                    </span>
-                  )}
-                </span>
-                <span className="text-[0.6875rem] font-medium tracking-[-0.01em] truncate max-w-full">
-                  {item.shortLabel}
-                </span>
-              </button>
-            );
-          })}
+      {/* Apple HIG Fixed Mobile Bottom Tab Bar (< 1024px) — Admin Mode Only */}
+      {!isReadOnlyViewer && (
+        <nav
+          aria-label="Quick mobile navigation"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-2xl pb-safe"
+          style={{
+            backgroundColor: 'var(--bg-glass)',
+            borderColor: 'var(--border-hairline)',
+          }}
+        >
+          <div className="grid grid-cols-5 items-center h-[54px] max-w-xl mx-auto px-1">
+            {primaryBottomTabs.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectNav(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 rounded-xl transition-colors duration-200 active:scale-95 ${
+                    isActive ? 'text-[var(--accent-ink)]' : 'text-[var(--ink-tertiary)]'
+                  }`}
+                >
+                  <span className="relative inline-flex items-center justify-center">
+                    <Icon className="w-[20px] h-[20px]" />
+                    {item.badge !== undefined && (
+                      <span
+                        className="absolute -top-1.5 -right-3.5 min-w-[17px] h-[17px] px-1 rounded-full text-[0.625rem] font-mono-nums font-bold flex items-center justify-center leading-none ring-2 ring-[var(--bg-surface)]"
+                        style={{
+                          backgroundColor: 'var(--status-danger-ink)',
+                          color: '#FFFFFF',
+                        }}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[0.6875rem] font-medium tracking-[-0.01em] truncate max-w-full">
+                    {item.shortLabel}
+                  </span>
+                </button>
+              );
+            })}
 
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            aria-label="More views and display settings"
-            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 rounded-xl transition-colors duration-200 active:scale-95 ${
-              isMoreTabActive ? 'text-[var(--accent-ink)]' : 'text-[var(--ink-tertiary)]'
-            }`}
-          >
-            <Menu className="w-[20px] h-[20px]" />
-            <span className="text-[0.6875rem] font-medium tracking-[-0.01em]">More</span>
-          </button>
-        </div>
-      </nav>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="More views and display settings"
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 rounded-xl transition-colors duration-200 active:scale-95 ${
+                isMoreTabActive ? 'text-[var(--accent-ink)]' : 'text-[var(--ink-tertiary)]'
+              }`}
+            >
+              <Menu className="w-[20px] h-[20px]" />
+              <span className="text-[0.6875rem] font-medium tracking-[-0.01em]">More</span>
+            </button>
+          </div>
+        </nav>
+      )}
     </div>
   );
 }

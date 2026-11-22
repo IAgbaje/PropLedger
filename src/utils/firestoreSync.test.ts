@@ -6,9 +6,11 @@ import {
   computeSubcollectionDiff,
   hasWorkspaceRootChanged,
   isValidFirestoreId,
+  isViewerReadableSubcollection,
   sanitizeEntityForFirestore,
   sanitizePropertyProfile,
   sanitizeSystemSettings,
+  sanitizeViewerEmails,
   stripSyncMetadata,
   stripUndefined,
   WORKSPACE_SUBCOLLECTIONS,
@@ -151,3 +153,66 @@ test('chunkItems splits large write sets under Firestore 500-op batch ceiling', 
   assert.equal(chunks[1].length, 400);
   assert.equal(chunks[2].length, 150);
 });
+
+test('viewerEmails and unit apartment classification sanitize and strip sync metadata cleanly', () => {
+  assert.deepEqual(
+    sanitizeViewerEmails(['Viewer@Example.com', 'not-an-email', 'viewer@example.com']),
+    ['viewer@example.com']
+  );
+
+  assert.equal(isViewerReadableSubcollection('units'), true);
+  assert.equal(isViewerReadableSubcollection('notifications'), false);
+
+  const sanitizedUnit = sanitizeEntityForFirestore(
+    'units',
+    {
+      ...SEED_STATE.units[0],
+      apartmentCategory: 'Residential',
+      apartmentType: 'Mini Flat (Self-Contained with Balcony)',
+      features: ['Balcony', 'Prepaid Meter'],
+    },
+    'owner1',
+    'TS',
+    ['Viewer@Example.com']
+  );
+  assert.equal(sanitizedUnit.apartmentCategory, 'Residential');
+  assert.equal(sanitizedUnit.apartmentType, 'Mini Flat (Self-Contained with Balcony)');
+  assert.deepEqual(sanitizedUnit.features, ['Balcony', 'Prepaid Meter']);
+  assert.deepEqual(sanitizedUnit.viewerEmails, ['viewer@example.com']);
+
+  const strippedUnit = stripSyncMetadata(sanitizedUnit);
+  assert.equal('viewerEmails' in strippedUnit, false);
+  assert.equal('ownerUid' in strippedUnit, false);
+  assert.equal('syncedAt' in strippedUnit, false);
+
+  const sanitizedNotif = sanitizeEntityForFirestore(
+    'notifications',
+    {
+      id: 'n-1',
+      eventId: 'ev-1',
+      eventType: 'Rent Reminder',
+      relatedRecordId: 'ob-1',
+      recipientName: 'Tenant',
+      recipientRole: 'Tenant',
+      recipientContact: '+2348000000000',
+      channel: 'SMS',
+      status: 'Sent',
+      messageBody: 'Hello',
+      scheduledAt: '2026-01-01T00:00:00Z',
+      retryCount: 0,
+    },
+    'owner1',
+    'TS',
+    ['viewer@example.com']
+  );
+  assert.equal('viewerEmails' in sanitizedNotif, false);
+
+  assert.equal(
+    hasWorkspaceRootChanged(SEED_STATE, {
+      ...SEED_STATE,
+      viewerEmails: ['viewer@example.com'],
+    }),
+    true
+  );
+});
+

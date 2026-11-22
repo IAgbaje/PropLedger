@@ -107,11 +107,16 @@ export interface PropertyProfile {
   managerEmail: string;
 }
 
+export type ApartmentCategory = 'Residential' | 'Commercial';
+
 export interface Unit {
   id: string;
   code: string;
   name: string;
   type: UnitType;
+  apartmentCategory?: ApartmentCategory;
+  apartmentType?: string;
+  features?: string[];
   floorOrWing: string;
   occupancyStatus: UnitOccupancyStatus;
   notes?: string;
@@ -423,9 +428,12 @@ export interface AuditLogEntry {
   reason?: string;
 }
 
+export type WorkspaceRole = 'admin' | 'viewer';
+
 export interface RentalAppState {
   referenceDate: string; // ISO date used as "today" (2026-11-18)
   property: PropertyProfile;
+  viewerEmails?: string[];
   units: Unit[];
   tenants: Tenant[];
   agreements: Agreement[];

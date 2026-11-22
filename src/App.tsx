@@ -17,12 +17,17 @@ import { SettingsAuditView } from './components/SettingsAuditView';
 import { SmsActivityLogView } from './components/SmsActivityLogView';
 import { TenantInspectorDrawer } from './components/TenantInspectorDrawer';
 import { UnitsTenantsView } from './components/UnitsTenantsView';
+import { ViewerDashboardView } from './components/ViewerDashboardView';
 import { IntegrationProvider } from './context/IntegrationContext';
 import { RentalProvider, useRentalStore } from './context/RentalStore';
 import { ThemeProvider } from './context/ThemeContext';
 
 function ActiveScreen() {
-  const { activeTab } = useRentalStore();
+  const { activeTab, isReadOnlyViewer } = useRentalStore();
+
+  if (isReadOnlyViewer) {
+    return <ViewerDashboardView />;
+  }
 
   switch (activeTab) {
     case 'overview':
@@ -52,6 +57,20 @@ function ActiveScreen() {
   }
 }
 
+function AdminModals() {
+  const { isReadOnlyViewer } = useRentalStore();
+  if (isReadOnlyViewer) return null;
+  return (
+    <>
+      <RecordPaymentModal />
+      <TenantInspectorDrawer />
+      <EditPaymentModal />
+      <CustomMessageComposerModal />
+      <CalendarSyncModal />
+    </>
+  );
+}
+
 export default function App() {
   return (
     <ThemeProvider>
@@ -61,11 +80,7 @@ export default function App() {
             <Layout>
               <ActiveScreen />
             </Layout>
-            <RecordPaymentModal />
-            <TenantInspectorDrawer />
-            <EditPaymentModal />
-            <CustomMessageComposerModal />
-            <CalendarSyncModal />
+            <AdminModals />
           </RentalProvider>
         </IntegrationProvider>
       </ErrorBoundary>

@@ -1,5 +1,6 @@
 import type {
   Agreement,
+  ApartmentCategory,
   AuditLogEntry,
   RentalAppState,
   RentalObligation,
@@ -9,6 +10,7 @@ import type {
   UnitOccupancyStatus,
   UnitType,
 } from '../types/rental';
+import { normalizeFeaturesList, syncLegacyUnitType } from '../data/unitStructures';
 import { formatTenantName } from './format';
 
 export type IdGenerator = (prefix: string) => string;
@@ -74,6 +76,11 @@ export interface TenantEditPayload {
   dueDate?: string;
   rentalPeriodLabel?: string;
   replaceExistingOccupant?: boolean;
+  unitClassification?: {
+    apartmentCategory: ApartmentCategory;
+    apartmentType?: string;
+    features?: string[];
+  };
 }
 
 export interface MutationResult {
@@ -365,6 +372,34 @@ export function applyTenantEdit(
     }
   }
 
+  const classificationTargetUnitId =
+    occupancyMode === 'assign'
+      ? payload.unitId?.trim() || currentActiveAg?.unitId || ''
+      : occupancyMode === 'unchanged'
+      ? currentActiveAg?.unitId || ''
+      : '';
+
+  if (payload.unitClassification && classificationTargetUnitId) {
+    const cls = payload.unitClassification;
+    const cleanType = cls.apartmentType?.trim() || undefined;
+    const cleanFeatures = normalizeFeaturesList(cls.features);
+    nextUnits = nextUnits.map((u) => {
+      if (u.id !== classificationTargetUnitId) return u;
+      return {
+        ...u,
+        apartmentCategory: cls.apartmentCategory,
+        apartmentType: cleanType,
+        features: cleanFeatures.length > 0 ? cleanFeatures : undefined,
+        type: syncLegacyUnitType(u.type, cls.apartmentCategory, cleanType),
+      };
+    });
+    if (cleanType) {
+      occupancyAuditDetail = occupancyAuditDetail
+        ? `${occupancyAuditDetail} · Classified as ${cls.apartmentCategory} (${cleanType})`
+        : `Classified unit as ${cls.apartmentCategory} (${cleanType}).`;
+    }
+  }
+
   if (touchedUnitIds.size > 0) {
     nextUnits = nextUnits.map((u) => {
       if (!touchedUnitIds.has(u.id)) return u;
@@ -494,6 +529,9 @@ export interface UnitEditAndOccupantPayload {
   code: string;
   name: string;
   type: UnitType;
+  apartmentCategory?: ApartmentCategory;
+  apartmentType?: string;
+  features?: string[];
   floorOrWing: string;
   occupancyStatus: UnitOccupancyStatus;
   notes?: string;
@@ -725,11 +763,25 @@ export function applyUnitEditAndOccupant(
     }
   }
 
+  const cleanApartmentType =
+    payload.apartmentType !== undefined
+      ? payload.apartmentType.trim() || undefined
+      : targetUnit.apartmentType;
+  const nextCategory = payload.apartmentCategory ?? targetUnit.apartmentCategory;
+  const cleanFeatures =
+    payload.features !== undefined ? normalizeFeaturesList(payload.features) : targetUnit.features;
+  const nextType = nextCategory
+    ? syncLegacyUnitType(payload.type, nextCategory, cleanApartmentType)
+    : payload.type;
+
   const updatedUnit: Unit = {
     ...targetUnit,
     code,
     name,
-    type: payload.type,
+    type: nextType,
+    apartmentCategory: nextCategory,
+    apartmentType: cleanApartmentType,
+    features: cleanFeatures && cleanFeatures.length > 0 ? cleanFeatures : undefined,
     floorOrWing: payload.floorOrWing.trim() || targetUnit.floorOrWing,
     occupancyStatus: finalStatus,
     notes: payload.notes !== undefined ? payload.notes.trim() || undefined : targetUnit.notes,

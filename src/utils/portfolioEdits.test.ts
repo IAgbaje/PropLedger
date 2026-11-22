@@ -362,3 +362,59 @@ test('applyTenantEdit and applyUnitEditAndOccupant support saving, clearing, and
   assert.equal(aliasTenant.lastName, '');
 });
 
+test('applyTenantEdit and applyUnitEditAndOccupant persist apartmentCategory, apartmentType, features, and sync legacy Unit.type', () => {
+  const targetTenant = SEED_STATE.tenants[0];
+  const tenantAg = SEED_STATE.agreements.find(
+    (a) => a.tenantId === targetTenant.id && a.status === 'Active'
+  );
+  assert.ok(tenantAg);
+
+  const tenantEditRes = applyTenantEdit(
+    SEED_STATE,
+    targetTenant.id,
+    {
+      firstName: targetTenant.firstName,
+      lastName: targetTenant.lastName,
+      phone: targetTenant.phone,
+      email: targetTenant.email,
+      occupancyMode: 'unchanged',
+      unitClassification: {
+        apartmentCategory: 'Residential',
+        apartmentType: 'Mini Flat (Self-Contained with Balcony)',
+        features: ['Room & Parlor', 'Balcony', 'Prepaid Meter'],
+      },
+    },
+    makeDeterministicIdGen()
+  );
+  assert.equal(tenantEditRes.ok, true);
+  const updatedUnitFromTenant = tenantEditRes.state?.units.find((u) => u.id === tenantAg.unitId);
+  assert.equal(updatedUnitFromTenant?.apartmentCategory, 'Residential');
+  assert.equal(updatedUnitFromTenant?.apartmentType, 'Mini Flat (Self-Contained with Balcony)');
+  assert.deepEqual(updatedUnitFromTenant?.features, ['Room & Parlor', 'Balcony', 'Prepaid Meter']);
+  assert.equal(updatedUnitFromTenant?.type, 'Room & Parlour');
+
+  const unitEditRes = applyUnitEditAndOccupant(
+    tenantEditRes.state!,
+    tenantAg.unitId,
+    {
+      code: updatedUnitFromTenant!.code,
+      name: updatedUnitFromTenant!.name,
+      type: updatedUnitFromTenant!.type,
+      apartmentCategory: 'Commercial',
+      apartmentType: 'Lock-Up Shop',
+      features: ['Lock-Up Shop Space', 'Roll-Up Shutter'],
+      floorOrWing: updatedUnitFromTenant!.floorOrWing,
+      occupancyStatus: updatedUnitFromTenant!.occupancyStatus,
+      occupantMode: 'unchanged',
+    },
+    makeDeterministicIdGen()
+  );
+  assert.equal(unitEditRes.ok, true);
+  const updatedUnitDirect = unitEditRes.state?.units.find((u) => u.id === tenantAg.unitId);
+  assert.equal(updatedUnitDirect?.apartmentCategory, 'Commercial');
+  assert.equal(updatedUnitDirect?.apartmentType, 'Lock-Up Shop');
+  assert.deepEqual(updatedUnitDirect?.features, ['Lock-Up Shop Space', 'Roll-Up Shutter']);
+  assert.equal(updatedUnitDirect?.type, 'Shop');
+});
+
+

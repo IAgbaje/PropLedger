@@ -31,16 +31,51 @@ export function stripSyntheticTenantContacts(tenants: Tenant[]): {
   return { tenants: nextTenants, cleanedCount };
 }
 
-export function hydrateRentalState(raw: Partial<RentalAppState> | null | undefined): RentalAppState {
+export function normalizeViewerEmailList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const normalized = item.trim().toLowerCase().slice(0, 254);
+    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) continue;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length >= 25) break;
+  }
+  return out;
+}
+
+export function hydrateRentalState(
+  raw: Partial<RentalAppState> | null | undefined,
+  options?: { viewerOnly?: boolean }
+): RentalAppState {
+  const viewerOnly = Boolean(options?.viewerOnly);
   const unitsForBase =
     raw && Array.isArray(raw.units) && raw.units.length > 0 ? raw.units : SEED_STATE.units;
 
   if (!raw || typeof raw !== 'object') {
+    const baseTenants = stripSyntheticTenantContacts(SEED_STATE.tenants).tenants;
     return {
       ...SEED_STATE,
-      tenants: stripSyntheticTenantContacts(SEED_STATE.tenants).tenants,
-      expenses: SEED_STATE.expenses.map((e) => hydrateLegacyExpense(e, unitsForBase)),
-      maintenance: SEED_STATE.maintenance.map((m) => hydrateLegacyMaintenance(m, unitsForBase)),
+      viewerEmails: [],
+      tenants: viewerOnly
+        ? baseTenants.map((t) => ({ ...t, phone: '', email: '', notes: undefined }))
+        : baseTenants,
+      expenses: viewerOnly
+        ? []
+        : SEED_STATE.expenses.map((e) => hydrateLegacyExpense(e, unitsForBase)),
+      maintenance: viewerOnly
+        ? []
+        : SEED_STATE.maintenance.map((m) => hydrateLegacyMaintenance(m, unitsForBase)),
+      notifications: viewerOnly ? [] : SEED_STATE.notifications,
+      smsTemplates: viewerOnly ? [] : SEED_STATE.smsTemplates,
+      commitments: viewerOnly ? [] : SEED_STATE.commitments,
+      commissions: viewerOnly ? [] : SEED_STATE.commissions,
+      commissionPayouts: viewerOnly ? [] : SEED_STATE.commissionPayouts,
+      contacts: viewerOnly ? [] : SEED_STATE.contacts,
+      auditLogs: viewerOnly ? [] : SEED_STATE.auditLogs,
     };
   }
 
@@ -69,20 +104,28 @@ export function hydrateRentalState(raw: Partial<RentalAppState> | null | undefin
       .replace(/Ibrahim Agbaje/g, 'Ibraheem Agbaje');
   };
 
-  const hydratedTenants = stripSyntheticTenantContacts(
+  const baseTenants = stripSyntheticTenantContacts(
     Array.isArray(raw.tenants) ? raw.tenants : SEED_STATE.tenants
   ).tenants;
+  const hydratedTenants = viewerOnly
+    ? baseTenants.map((t) => ({ ...t, phone: '', email: '', notes: undefined }))
+    : baseTenants;
 
-  const hydratedExpenses = (Array.isArray(raw.expenses) ? raw.expenses : SEED_STATE.expenses).map(
-    (e) => hydrateLegacyExpense(e, unitsForBase)
-  );
-  const hydratedMaintenance = (
-    Array.isArray(raw.maintenance) ? raw.maintenance : SEED_STATE.maintenance
-  ).map((m) => hydrateLegacyMaintenance(m, unitsForBase));
+  const hydratedExpenses = viewerOnly
+    ? []
+    : (Array.isArray(raw.expenses) ? raw.expenses : SEED_STATE.expenses).map((e) =>
+        hydrateLegacyExpense(e, unitsForBase)
+      );
+  const hydratedMaintenance = viewerOnly
+    ? []
+    : (Array.isArray(raw.maintenance) ? raw.maintenance : SEED_STATE.maintenance).map((m) =>
+        hydrateLegacyMaintenance(m, unitsForBase)
+      );
 
   return {
     ...SEED_STATE,
     ...raw,
+    viewerEmails: normalizeViewerEmailList(raw.viewerEmails),
     tenants: hydratedTenants,
     property: {
       ...SEED_STATE.property,
@@ -98,20 +141,45 @@ export function hydrateRentalState(raw: Partial<RentalAppState> | null | undefin
         ? raw.settings.customPaymentCategories
         : SEED_STATE.settings.customPaymentCategories ?? [],
     },
-    smsTemplates:
-      Array.isArray(raw.smsTemplates) && raw.smsTemplates.length > 0
-        ? raw.smsTemplates
-        : SEED_STATE.smsTemplates,
+    smsTemplates: viewerOnly
+      ? []
+      : Array.isArray(raw.smsTemplates) && raw.smsTemplates.length > 0
+      ? raw.smsTemplates
+      : SEED_STATE.smsTemplates,
     expenses: hydratedExpenses,
     maintenance: hydratedMaintenance,
-    notifications: Array.isArray(raw.notifications)
+    notifications: viewerOnly
+      ? []
+      : Array.isArray(raw.notifications)
       ? raw.notifications.map((n) => ({
           ...n,
           subject: migrateActorText(n.subject),
           messageBody: migrateActorText(n.messageBody) ?? '',
         }))
       : SEED_STATE.notifications,
-    auditLogs: Array.isArray(raw.auditLogs)
+    commitments: viewerOnly
+      ? []
+      : Array.isArray(raw.commitments)
+      ? raw.commitments
+      : SEED_STATE.commitments,
+    commissions: viewerOnly
+      ? []
+      : Array.isArray(raw.commissions)
+      ? raw.commissions
+      : SEED_STATE.commissions,
+    commissionPayouts: viewerOnly
+      ? []
+      : Array.isArray(raw.commissionPayouts)
+      ? raw.commissionPayouts
+      : SEED_STATE.commissionPayouts,
+    contacts: viewerOnly
+      ? []
+      : Array.isArray(raw.contacts)
+      ? raw.contacts
+      : SEED_STATE.contacts,
+    auditLogs: viewerOnly
+      ? []
+      : Array.isArray(raw.auditLogs)
       ? raw.auditLogs.map((a) => ({
           ...a,
           actor: migrateActorText(a.actor) ?? a.actor,

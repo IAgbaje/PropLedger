@@ -112,5 +112,55 @@ test('Dirty Dozen Invariants 1-12: Zero-Trust Eight Pillars structural security 
   assert.equal(rulesText.includes("'commissionEligible'"), true);
   assert.equal(rulesText.includes("'customPaymentCategories'"), true);
   assert.equal(rulesText.includes("'Prior Manager / Handover'"), true);
+
+  // 16. Unit apartment classification & multi-user read-only viewer rules parity
+  assert.equal('apartmentCategory' in blueprint.entities.UnitRecord.properties, true);
+  assert.equal('apartmentType' in blueprint.entities.UnitRecord.properties, true);
+  assert.equal('features' in blueprint.entities.UnitRecord.properties, true);
+  assert.equal('viewerEmails' in blueprint.entities.Workspace.properties, true);
+  for (const entityName of [
+    'UnitRecord',
+    'TenantRecord',
+    'AgreementRecord',
+    'ObligationRecord',
+    'PaymentRecord',
+    'ReceiptRequestRecord',
+  ]) {
+    assert.equal('viewerEmails' in blueprint.entities[entityName].properties, true, `Missing viewerEmails in ${entityName}`);
+  }
+
+  assert.equal(rulesText.includes('function isAuthorizedViewerDoc(docData)'), true);
+  assert.equal(rulesText.includes('function isAuthorizedViewer(workspaceId)'), true);
+  assert.equal(rulesText.includes("'apartmentCategory'"), true);
+  assert.equal(rulesText.includes("'apartmentType'"), true);
+  assert.equal(rulesText.includes("'features'"), true);
+  assert.equal(rulesText.includes("'viewerEmails'"), true);
+
+  // Zero get()/exists() inside any allow list statement
+  const listLines = rulesText
+    .split('\n')
+    .filter((line) => line.includes('allow list:'));
+  assert.equal(listLines.length > 0, true);
+  for (const line of listLines) {
+    assert.equal(/\b(get|exists)\s*\(/.test(line), false, `Forbidden get()/exists() in allow list: ${line}`);
+  }
+
+  // Admin-only subcollections must NEVER grant viewer read access
+  for (const adminSub of [
+    'notifications',
+    'smsTemplates',
+    'commitments',
+    'commissions',
+    'commissionPayouts',
+    'expenses',
+    'maintenance',
+    'contacts',
+    'auditLogs',
+  ]) {
+    const match = rulesText.match(new RegExp(`match \\/${adminSub}\\/\\{[^}]+\\}[\\s\\S]*?allow delete:`));
+    assert.ok(match, `Expected block for ${adminSub}`);
+    assert.equal(match[0].includes('isAuthorizedViewer'), false, `Viewer leak in ${adminSub}`);
+  }
 });
+
 

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, BellOff, BellRing, Calendar, FileText, Pencil, Plus, RefreshCw, Send, Trash2, X } from 'lucide-react';
 import { useRentalStore } from '../context/RentalStore';
 import type { BehaviourIndicator, RentCycle } from '../types/rental';
+import { getUnitDisplayType, inferApartmentCategoryFromUnitType } from '../data/unitStructures';
 import { formatDateShort, formatNaira, formatPaymentTimestamp, formatTenantName, getTenantLegalName, parseCurrencyValue } from '../utils/format';
 import { analyzeTenantArrears } from '../utils/multiYearArrears';
 import { getEffectivePaymentRentYear, getObligationCategoryLabel } from '../utils/paymentReconciliation';
@@ -556,6 +557,9 @@ export function TenantInspectorDrawer() {
             <div className="hig-card divide-y divide-[var(--border-subtle)] overflow-hidden">
               {tenantAgreements.map((ag) => {
                 const unit = state.units.find((u) => u.id === ag.unitId);
+                const unitCategory = unit
+                  ? unit.apartmentCategory || inferApartmentCategoryFromUnitType(unit.type)
+                  : undefined;
                 return (
                   <div key={ag.id} className="p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -563,11 +567,29 @@ export function TenantInspectorDrawer() {
                         <span className="hig-subhead font-semibold text-[var(--ink-primary)]">
                           {unit?.code} · {unit?.name}
                         </span>
+                        {unit && (
+                          <StatusBadge
+                            label={`${unitCategory} · ${getUnitDisplayType(unit)}`}
+                            tone={unitCategory === 'Commercial' ? 'warning' : 'neutral'}
+                          />
+                        )}
                         <StatusBadge label={ag.status} />
                       </div>
                       <p className="hig-footnote mt-1 tabular-nums">
                         {formatDateShort(ag.startDate)} – {formatDateShort(ag.endDate)} · {ag.rentCycle} · Levy {formatNaira(ag.securityLevy)}
                       </p>
+                      {unit?.features && unit.features.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1.5">
+                          {unit.features.map((feat) => (
+                            <span
+                              key={feat}
+                              className="px-2 py-0.5 rounded-md text-[0.72rem] font-medium bg-[var(--bg-surface-secondary)] text-[var(--ink-secondary)]"
+                            >
+                              {feat}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div className="text-right shrink-0">
                       <span className="text-[15px] font-semibold font-mono-nums text-[var(--ink-primary)]">

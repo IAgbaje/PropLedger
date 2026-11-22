@@ -1,6 +1,13 @@
+import {
+  findStructurePresetByName,
+  inferApartmentCategoryFromUnitType,
+  normalizeFeaturesList,
+  syncLegacyUnitType,
+} from '../data/unitStructures';
 import type {
   AgeingBucket,
   Agreement,
+  ApartmentCategory,
   BehaviourIndicator,
   CommitmentStatus,
   DueDatePosition,
@@ -331,6 +338,9 @@ export interface ParsedTenancyRow {
   unitCode: string;
   unitName: string;
   unitType: UnitType;
+  apartmentCategory?: ApartmentCategory;
+  apartmentType?: string;
+  features?: string[];
   floorOrWing: string;
   firstName: string;
   lastName: string;
@@ -452,12 +462,40 @@ export function validateTenancyCsvRows(
 
     const unitCode = (raw.unitCode || raw['Unit Number'] || raw['Unit'] || '').trim();
     const unitName = (raw.unitName || raw['Unit Name'] || raw['Description'] || '').trim() || unitCode;
+    const rawApType = (
+      raw.apartmentType ||
+      raw['Apartment Type'] ||
+      raw['Apartment Assigned'] ||
+      ''
+    ).trim();
+    const matchedPreset = findStructurePresetByName(rawApType);
+    const rawApCatStr = (raw.apartmentCategory || raw['Apartment Category'] || '').trim().toLowerCase();
+    const parsedApCategory: ApartmentCategory | undefined =
+      rawApCatStr === 'commercial'
+        ? 'Commercial'
+        : rawApCatStr === 'residential'
+        ? 'Residential'
+        : matchedPreset?.category;
+    const rawFeaturesStr = (raw.features || raw['Features'] || raw['Apartment Features'] || '').trim();
+    const parsedFeatures = rawFeaturesStr
+      ? normalizeFeaturesList(rawFeaturesStr)
+      : matchedPreset
+      ? [...matchedPreset.defaultFeatures]
+      : undefined;
+
     const unitTypeRawStr = (raw.unitType || raw['Unit Type'] || '').trim();
-    const unitTypeRaw = (VALID_UNIT_TYPES.includes(unitTypeRawStr as UnitType)
+    let unitTypeRaw = (VALID_UNIT_TYPES.includes(unitTypeRawStr as UnitType)
       ? unitTypeRawStr
       : unitTypeRawStr
       ? normalizeSpreadsheetUnitType(unitTypeRawStr)
       : '') as UnitType;
+    if (!unitTypeRaw && (matchedPreset || rawApType)) {
+      unitTypeRaw = syncLegacyUnitType(
+        'Room',
+        parsedApCategory || inferApartmentCategoryFromUnitType(matchedPreset?.legacyUnitType),
+        rawApType
+      );
+    }
     const floorOrWing = (raw.floorOrWing || raw['Floor / Wing'] || 'Main Block').trim();
 
     let firstName = (raw.firstName || '').trim();
@@ -536,6 +574,9 @@ export function validateTenancyCsvRows(
         unitCode,
         unitName,
         unitType: unitTypeRaw,
+        ...(parsedApCategory ? { apartmentCategory: parsedApCategory } : {}),
+        ...(rawApType ? { apartmentType: matchedPreset?.name || rawApType } : {}),
+        ...(parsedFeatures && parsedFeatures.length > 0 ? { features: parsedFeatures } : {}),
         floorOrWing,
         firstName,
         lastName,

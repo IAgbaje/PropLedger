@@ -1,7 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { Pencil, Plus, Send, Trash2, X } from 'lucide-react';
 import { useRentalStore } from '../context/RentalStore';
-import type { RentCycle, UnitOccupancyStatus, UnitType } from '../types/rental';
+import type { ApartmentCategory, RentCycle, UnitOccupancyStatus, UnitType } from '../types/rental';
+import {
+  formatUnitSummaryLabel,
+  getUnitDisplayType,
+  inferApartmentCategoryFromUnitType,
+  syncLegacyUnitType,
+} from '../data/unitStructures';
 import { exportFilteredCsv } from '../utils/csvExport';
 import { formatDateShort, formatNaira, formatTenantName, getTenantLegalName, parseCurrencyValue } from '../utils/format';
 import { buildAllTenantArrearsMap } from '../utils/multiYearArrears';
@@ -10,6 +16,7 @@ import {
   filterTenantsByQuery,
   filterUnitsByQuery,
 } from '../utils/unitsTenantsSearch';
+import { ApartmentClassificationFields } from './ApartmentClassificationFields';
 import { CurrencyInput } from './CurrencyInput';
 import {
   DeleteTenantConfirmModal,
@@ -55,6 +62,9 @@ export function UnitsTenantsView() {
   const [unitCode, setUnitCode] = useState('');
   const [unitName, setUnitName] = useState('');
   const [unitType, setUnitType] = useState<UnitType>('Bedroom');
+  const [unitApCategory, setUnitApCategory] = useState<ApartmentCategory>('Residential');
+  const [unitApType, setUnitApType] = useState('');
+  const [unitFeatures, setUnitFeatures] = useState<string[]>([]);
   const [unitWing, setUnitWing] = useState('First Floor');
   const [unitStatus, setUnitStatus] = useState<UnitOccupancyStatus>('Vacant');
   const [unitError, setUnitError] = useState('');
@@ -94,6 +104,9 @@ export function UnitsTenantsView() {
       code: unitCode,
       name: unitName,
       type: unitType,
+      apartmentCategory: unitApCategory,
+      apartmentType: unitApType,
+      features: unitFeatures,
       floorOrWing: unitWing,
       occupancyStatus: unitStatus,
     });
@@ -103,6 +116,10 @@ export function UnitsTenantsView() {
     }
     setUnitCode('');
     setUnitName('');
+    setUnitType('Bedroom');
+    setUnitApCategory('Residential');
+    setUnitApType('');
+    setUnitFeatures([]);
     setUnitError('');
     setShowAddUnit(false);
   };
@@ -270,7 +287,17 @@ export function UnitsTenantsView() {
     if (subView === 'units') {
       exportFilteredCsv(
         `propledger-units-${state.referenceDate}.csv`,
-        ['Unit Code', 'Unit Name', 'Unit Type', 'Floor / Wing', 'Current Tenant', 'Occupancy Status'],
+        [
+          'Unit Code',
+          'Unit Name',
+          'Legacy Unit Type',
+          'Apartment Category',
+          'Apartment Type',
+          'Features',
+          'Floor / Wing',
+          'Current Tenant',
+          'Occupancy Status',
+        ],
         filteredUnits.map((u) => {
           const activeAg = state.agreements.find(
             (a) => a.unitId === u.id && (a.status === 'Active' || a.status === 'Draft')
@@ -280,6 +307,9 @@ export function UnitsTenantsView() {
             u.code,
             u.name,
             u.type,
+            u.apartmentCategory || inferApartmentCategoryFromUnitType(u.type),
+            u.apartmentType || u.type,
+            Array.isArray(u.features) ? u.features.join('; ') : '',
             u.floorOrWing,
             tenant ? formatTenantName(tenant) : 'Unoccupied',
             u.occupancyStatus,
@@ -482,8 +512,16 @@ export function UnitsTenantsView() {
                           </span>
                         )}
                         <span className="hig-caption block truncate">
-                          {unit ? `${unit.code} · ${unit.name} (${unit.type})` : 'No active lease'}
+                          {unit
+                            ? `${unit.code} · ${getUnitDisplayType(unit)}${unit.apartmentCategory ? ` (${unit.apartmentCategory})` : ''}`
+                            : 'No active lease'}
                         </span>
+                        {unit?.features && unit.features.length > 0 && (
+                          <span className="hig-caption text-[var(--ink-tertiary)] block truncate">
+                            {unit.features.slice(0, 3).join(' · ')}
+                            {unit.features.length > 3 ? ` (+${unit.features.length - 3})` : ''}
+                          </span>
+                        )}
                         <span className="hig-caption font-mono-nums block truncate mt-0.5">
                           {t.phone || t.email || 'No contact on file'}
                         </span>
@@ -648,13 +686,33 @@ export function UnitsTenantsView() {
                               {t.notificationsPaused && ' · Reminders Paused'}
                             </span>
                           </td>
-                          <td className="py-3.5 px-2.5 max-w-[155px]">
+                          <td className="py-3.5 px-2.5 max-w-[195px]">
                             {unit ? (
-                              <div>
+                              <div className="space-y-0.5">
                                 <span className="font-medium text-[var(--ink-primary)] block break-words">
                                   {unit.code} · {unit.name}
                                 </span>
-                                <span className="hig-caption">{unit.type}</span>
+                                <span className="hig-caption block break-words">
+                                  {unit.apartmentCategory ? `${unit.apartmentCategory} · ` : ''}
+                                  {getUnitDisplayType(unit)}
+                                </span>
+                                {unit.features && unit.features.length > 0 && (
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {unit.features.slice(0, 3).map((feat) => (
+                                      <span
+                                        key={feat}
+                                        className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-medium bg-[var(--bg-surface-secondary)] text-[var(--ink-secondary)]"
+                                      >
+                                        {feat}
+                                      </span>
+                                    ))}
+                                    {unit.features.length > 3 && (
+                                      <span className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-medium bg-[var(--bg-surface-secondary)] text-[var(--ink-tertiary)]">
+                                        +{unit.features.length - 3} more
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               <span className="hig-caption">No active lease</span>
@@ -769,8 +827,26 @@ export function UnitsTenantsView() {
                           {u.code} · {u.name}
                         </span>
                         <span className="hig-caption block truncate">
-                          {u.type} · {u.floorOrWing}
+                          {u.apartmentCategory || inferApartmentCategoryFromUnitType(u.type)} ·{' '}
+                          {getUnitDisplayType(u)} · {u.floorOrWing}
                         </span>
+                        {u.features && u.features.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1.5">
+                            {u.features.slice(0, 4).map((feat) => (
+                              <span
+                                key={feat}
+                                className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-medium bg-[var(--bg-surface-secondary)] text-[var(--ink-secondary)]"
+                              >
+                                {feat}
+                              </span>
+                            ))}
+                            {u.features.length > 4 && (
+                              <span className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-medium bg-[var(--bg-surface-secondary)] text-[var(--ink-tertiary)]">
+                                +{u.features.length - 4} more
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <StatusBadge label={u.occupancyStatus} />
                     </div>
@@ -835,7 +911,7 @@ export function UnitsTenantsView() {
                     style={{ borderColor: 'var(--border-hairline)' }}
                   >
                     <th className="py-3 pl-4 pr-3">Code &amp; Name</th>
-                    <th className="py-3 px-3">Unit Type</th>
+                    <th className="py-3 px-3">Apartment Type &amp; Features</th>
                     <th className="py-3 px-3">Location / Wing</th>
                     <th className="py-3 px-3">Current Occupant</th>
                     <th className="py-3 px-3">Occupancy Status</th>
@@ -867,6 +943,7 @@ export function UnitsTenantsView() {
                       const tenant = activeAg
                         ? state.tenants.find((t) => t.id === activeAg.tenantId)
                         : undefined;
+                      const cat = u.apartmentCategory || inferApartmentCategoryFromUnitType(u.type);
                       return (
                         <tr key={u.id} className="hover:bg-[var(--bg-hover)] transition-colors">
                           <td className="py-3.5 pl-4 pr-3">
@@ -875,7 +952,47 @@ export function UnitsTenantsView() {
                             </span>
                             <span className="font-medium text-[var(--ink-primary)]">{u.name}</span>
                           </td>
-                          <td className="py-3.5 px-3 text-[var(--ink-secondary)]">{u.type}</td>
+                          <td className="py-3.5 px-3 max-w-[260px]">
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-semibold"
+                                  style={{
+                                    backgroundColor:
+                                      cat === 'Commercial'
+                                        ? 'var(--status-warning-bg)'
+                                        : 'var(--status-neutral-bg)',
+                                    color:
+                                      cat === 'Commercial'
+                                        ? 'var(--status-warning-ink)'
+                                        : 'var(--status-neutral-ink)',
+                                  }}
+                                >
+                                  {cat}
+                                </span>
+                                <span className="text-[var(--ink-primary)] font-medium">
+                                  {getUnitDisplayType(u)}
+                                </span>
+                              </div>
+                              {u.features && u.features.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {u.features.slice(0, 3).map((feat) => (
+                                    <span
+                                      key={feat}
+                                      className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-medium bg-[var(--bg-surface-secondary)] text-[var(--ink-secondary)]"
+                                    >
+                                      {feat}
+                                    </span>
+                                  ))}
+                                  {u.features.length > 3 && (
+                                    <span className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-medium bg-[var(--bg-surface-secondary)] text-[var(--ink-tertiary)]">
+                                      +{u.features.length - 3} more
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </td>
                           <td className="py-3.5 px-3 text-[var(--ink-tertiary)]">{u.floorOrWing}</td>
                           <td className="py-3.5 px-3">
                             {tenant ? (
@@ -956,7 +1073,7 @@ export function UnitsTenantsView() {
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="font-semibold text-[1rem] text-[var(--ink-primary)] block">
-                          {unit?.code} · {unit?.name}
+                          {unit ? formatUnitSummaryLabel(unit) : 'Unit'}
                         </span>
                         <button
                           type="button"
@@ -1025,7 +1142,7 @@ export function UnitsTenantsView() {
                       return (
                         <tr key={ag.id} className="hover:bg-[var(--bg-hover)] transition-colors">
                           <td className="py-3.5 px-5 font-medium text-[var(--ink-primary)]">
-                            {unit?.code} · {unit?.name}
+                            {unit ? formatUnitSummaryLabel(unit) : ''}
                           </td>
                           <td className="py-3.5 px-4">
                             <button
@@ -1068,7 +1185,7 @@ export function UnitsTenantsView() {
           aria-labelledby="add-unit-title"
         >
           <div
-            className="w-full max-w-md hig-card overflow-hidden"
+            className="w-full max-w-xl hig-card max-h-[92vh] flex flex-col overflow-hidden"
             style={{ boxShadow: 'var(--shadow-sheet)' }}
           >
             <div
@@ -1087,7 +1204,7 @@ export function UnitsTenantsView() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleCreateUnit} className="p-6 space-y-4">
+            <form onSubmit={handleCreateUnit} className="p-6 overflow-y-auto space-y-4">
               {unitError && (
                 <p className="hig-footnote" style={{ color: 'var(--status-danger-ink)' }}>
                   {unitError}
@@ -1095,19 +1212,25 @@ export function UnitsTenantsView() {
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block hig-caption mb-1.5">Unit Code</label>
+                  <label htmlFor="add-unit-code" className="block hig-caption mb-1.5">
+                    Unit Code
+                  </label>
                   <input
+                    id="add-unit-code"
                     type="text"
                     value={unitCode}
                     onChange={(e) => setUnitCode(e.target.value)}
-                    placeholder="e.g. C-301"
+                    placeholder="e.g. Room 10, Shop 10"
                     className="hig-input w-full font-mono-nums"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block hig-caption mb-1.5">Unit Type</label>
+                  <label htmlFor="add-unit-legacy-type" className="block hig-caption mb-1.5">
+                    Legacy Group
+                  </label>
                   <select
+                    id="add-unit-legacy-type"
                     value={unitType}
                     onChange={(e) => setUnitType(e.target.value as UnitType)}
                     className="hig-input w-full"
@@ -1121,20 +1244,41 @@ export function UnitsTenantsView() {
                 </div>
               </div>
               <div>
-                <label className="block hig-caption mb-1.5">Unit Name</label>
+                <label htmlFor="add-unit-name" className="block hig-caption mb-1.5">
+                  Unit Label / Name
+                </label>
                 <input
+                  id="add-unit-name"
                   type="text"
                   value={unitName}
                   onChange={(e) => setUnitName(e.target.value)}
-                  placeholder="e.g. Flat C1 (2-Bed)"
+                  placeholder="e.g. Room 10 or Mini Flat 1"
                   className="hig-input w-full"
                   required
                 />
               </div>
+
+              <ApartmentClassificationFields
+                idPrefix="add-unit"
+                apartmentCategory={unitApCategory}
+                apartmentType={unitApType}
+                features={unitFeatures}
+                subtitle="Select Residential or Commercial, then pick the apartment type and its available features."
+                onChange={({ apartmentCategory, apartmentType, features }) => {
+                  setUnitApCategory(apartmentCategory);
+                  setUnitApType(apartmentType);
+                  setUnitFeatures(features);
+                  setUnitType((prev) => syncLegacyUnitType(prev, apartmentCategory, apartmentType));
+                }}
+              />
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block hig-caption mb-1.5">Floor / Wing</label>
+                  <label htmlFor="add-unit-wing" className="block hig-caption mb-1.5">
+                    Floor / Wing
+                  </label>
                   <input
+                    id="add-unit-wing"
                     type="text"
                     value={unitWing}
                     onChange={(e) => setUnitWing(e.target.value)}
@@ -1142,8 +1286,11 @@ export function UnitsTenantsView() {
                   />
                 </div>
                 <div>
-                  <label className="block hig-caption mb-1.5">Occupancy</label>
+                  <label htmlFor="add-unit-status" className="block hig-caption mb-1.5">
+                    Occupancy
+                  </label>
                   <select
+                    id="add-unit-status"
                     value={unitStatus}
                     onChange={(e) => setUnitStatus(e.target.value as UnitOccupancyStatus)}
                     className="hig-input w-full"
@@ -1326,7 +1473,7 @@ export function UnitsTenantsView() {
                   >
                     {state.units.map((u) => (
                       <option key={u.id} value={u.id}>
-                        {u.code} · {u.name} ({u.occupancyStatus})
+                        {formatUnitSummaryLabel(u)} ({u.occupancyStatus})
                       </option>
                     ))}
                   </select>

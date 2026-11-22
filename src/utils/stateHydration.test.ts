@@ -98,3 +98,34 @@ test('hydrateRentalState strips synthetic seed phones/emails while keeping real 
   assert.equal(SEED_STATE.tenants.every((t) => t.phone === '' && t.email === ''), true);
 });
 
+test('hydrateRentalState with viewerOnly: true strips tenant PII and clears admin-only arrays', () => {
+  const richState = {
+    ...SEED_STATE,
+    viewerEmails: ['Partner@Example.com', 'invalid', 'partner@example.com'],
+    tenants: [
+      {
+        ...SEED_STATE.tenants[0],
+        phone: '+234 809 111 2222',
+        email: 'private@example.com',
+        notes: 'Sensitive lease note',
+      },
+    ],
+  };
+
+  const hydratedViewer = hydrateRentalState(richState, { viewerOnly: true });
+  assert.deepEqual(hydratedViewer.viewerEmails, ['partner@example.com']);
+  assert.equal(hydratedViewer.tenants[0].phone, '');
+  assert.equal(hydratedViewer.tenants[0].email, '');
+  assert.equal(hydratedViewer.tenants[0].notes, undefined);
+  assert.deepEqual(hydratedViewer.notifications, []);
+  assert.deepEqual(hydratedViewer.smsTemplates, []);
+  assert.deepEqual(hydratedViewer.commitments, []);
+  assert.deepEqual(hydratedViewer.commissions, []);
+  assert.deepEqual(hydratedViewer.commissionPayouts, []);
+  assert.deepEqual(hydratedViewer.expenses, []);
+  assert.deepEqual(hydratedViewer.maintenance, []);
+  assert.deepEqual(hydratedViewer.contacts, []);
+  assert.deepEqual(hydratedViewer.auditLogs, []);
+});
+
+

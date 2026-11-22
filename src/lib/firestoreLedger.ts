@@ -4,9 +4,12 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type DocumentData,
 } from 'firebase/firestore';
@@ -16,12 +19,15 @@ import {
   computeSubcollectionDiff,
   hasWorkspaceRootChanged,
   isValidFirestoreId,
+  isViewerReadableSubcollection,
   sanitizeEntityForFirestore,
   sanitizePropertyProfile,
   sanitizeSystemSettings,
+  sanitizeViewerEmails,
   stripSyncMetadata,
   stripUndefined,
   truncateString,
+  VIEWER_READABLE_SUBCOLLECTIONS,
   WORKSPACE_SUBCOLLECTIONS,
   type WorkspaceSubcollection,
 } from '../utils/firestoreSync';
@@ -174,6 +180,7 @@ export async function ensureUserAndWorkspace(
         referenceDate: truncateString(initialState.referenceDate, 20),
         property: sanitizePropertyProfile(initialState.property),
         settings: sanitizeSystemSettings(initialState.settings),
+        viewerEmails: sanitizeViewerEmails(initialState.viewerEmails),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -184,6 +191,49 @@ export async function ensureUserAndWorkspace(
   }
 
   return { isNewWorkspace: false };
+}
+
+export async function findSharedWorkspaceForViewer(
+  user: User,
+  preferredWorkspaceId?: string | null
+): Promise<string | null> {
+  if (!user.emailVerified || !user.email) return null;
+  const email = user.email.trim().toLowerCase();
+  if (!email) return null;
+
+  if (preferredWorkspaceId && isValidFirestoreId(preferredWorkspaceId) && preferredWorkspaceId !== user.uid) {
+    try {
+      const snap = await getDoc(doc(db, 'workspaces', preferredWorkspaceId));
+      if (snap.exists()) {
+        const data = snap.data();
+        const viewers = sanitizeViewerEmails(data.viewerEmails);
+        if (data.ownerUid !== user.uid && viewers.includes(email)) {
+          return preferredWorkspaceId;
+        }
+      }
+    } catch {
+      // Permission denied or missing preferred workspace; fall through to authorized query
+    }
+  }
+
+  try {
+    const q = query(
+      collection(db, 'workspaces'),
+      where('viewerEmails', 'array-contains', email),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    for (const docSnap of snap.docs) {
+      const data = docSnap.data();
+      if (data.ownerUid !== user.uid) {
+        return docSnap.id;
+      }
+    }
+  } catch {
+    // Non-viewer user with no shared workspaces; ignore cleanly
+  }
+
+  return null;
 }
 
 function compareByNaturalId(a: { id?: string }, b: { id?: string }): number {
@@ -197,8 +247,12 @@ function compareByNaturalId(a: { id?: string }, b: { id?: string }): number {
   return idA.localeCompare(idB);
 }
 
-export async function loadWorkspaceFromFirestore(uid: string): Promise<RentalAppState | null> {
+export async function loadWorkspaceFromFirestore(
+  uid: string,
+  options?: { viewerOnly?: boolean }
+): Promise<RentalAppState | null> {
   if (!isValidFirestoreId(uid)) return null;
+  const viewerOnly = Boolean(options?.viewerOnly);
 
   const workspacePath = `workspaces/${uid}`;
   const workspaceRef = doc(db, 'workspaces', uid);
@@ -212,8 +266,12 @@ export async function loadWorkspaceFromFirestore(uid: string): Promise<RentalApp
   if (!workspaceSnap.exists()) return null;
 
   const rootData = workspaceSnap.data();
+  const targetSubcollections: readonly WorkspaceSubcollection[] = viewerOnly
+    ? VIEWER_READABLE_SUBCOLLECTIONS
+    : WORKSPACE_SUBCOLLECTIONS;
+
   const subResults = await Promise.all(
-    WORKSPACE_SUBCOLLECTIONS.map(async (subName) => {
+    targetSubcollections.map(async (subName) => {
       const subPath = `workspaces/${uid}/${subName}`;
       try {
         const snap = await getDocs(collection(db, 'workspaces', uid, subName));
@@ -267,26 +325,48 @@ export async function loadWorkspaceFromFirestore(uid: string): Promise<RentalApp
     String(b.timestamp || '').localeCompare(String(a.timestamp || ''))
   );
 
-  return hydrateRentalState({
-    referenceDate: typeof rootData.referenceDate === 'string' ? rootData.referenceDate : undefined,
-    property: rootData.property as RentalAppState['property'] | undefined,
-    settings: rootData.settings as RentalAppState['settings'] | undefined,
-    units: subMap.units as unknown as RentalAppState['units'],
-    tenants: subMap.tenants as unknown as RentalAppState['tenants'],
-    agreements: subMap.agreements as unknown as RentalAppState['agreements'],
-    obligations: subMap.obligations as unknown as RentalAppState['obligations'],
-    payments: subMap.payments as unknown as RentalAppState['payments'],
-    receiptRequests: subMap.receiptRequests as unknown as RentalAppState['receiptRequests'],
-    notifications: subMap.notifications as unknown as RentalAppState['notifications'],
-    smsTemplates: subMap.smsTemplates as unknown as RentalAppState['smsTemplates'],
-    commitments: subMap.commitments as unknown as RentalAppState['commitments'],
-    commissions: subMap.commissions as unknown as RentalAppState['commissions'],
-    commissionPayouts: subMap.commissionPayouts as unknown as RentalAppState['commissionPayouts'],
-    expenses: subMap.expenses as unknown as RentalAppState['expenses'],
-    maintenance: subMap.maintenance as unknown as RentalAppState['maintenance'],
-    contacts: subMap.contacts as unknown as RentalAppState['contacts'],
-    auditLogs: subMap.auditLogs as unknown as RentalAppState['auditLogs'],
-  });
+  return hydrateRentalState(
+    {
+      referenceDate: typeof rootData.referenceDate === 'string' ? rootData.referenceDate : undefined,
+      property: rootData.property as RentalAppState['property'] | undefined,
+      settings: rootData.settings as RentalAppState['settings'] | undefined,
+      viewerEmails: viewerOnly ? [] : sanitizeViewerEmails(rootData.viewerEmails),
+      units: subMap.units as unknown as RentalAppState['units'],
+      tenants: subMap.tenants as unknown as RentalAppState['tenants'],
+      agreements: subMap.agreements as unknown as RentalAppState['agreements'],
+      obligations: subMap.obligations as unknown as RentalAppState['obligations'],
+      payments: subMap.payments as unknown as RentalAppState['payments'],
+      receiptRequests: subMap.receiptRequests as unknown as RentalAppState['receiptRequests'],
+      notifications: viewerOnly
+        ? []
+        : (subMap.notifications as unknown as RentalAppState['notifications']),
+      smsTemplates: viewerOnly
+        ? []
+        : (subMap.smsTemplates as unknown as RentalAppState['smsTemplates']),
+      commitments: viewerOnly
+        ? []
+        : (subMap.commitments as unknown as RentalAppState['commitments']),
+      commissions: viewerOnly
+        ? []
+        : (subMap.commissions as unknown as RentalAppState['commissions']),
+      commissionPayouts: viewerOnly
+        ? []
+        : (subMap.commissionPayouts as unknown as RentalAppState['commissionPayouts']),
+      expenses: viewerOnly
+        ? []
+        : (subMap.expenses as unknown as RentalAppState['expenses']),
+      maintenance: viewerOnly
+        ? []
+        : (subMap.maintenance as unknown as RentalAppState['maintenance']),
+      contacts: viewerOnly
+        ? []
+        : (subMap.contacts as unknown as RentalAppState['contacts']),
+      auditLogs: viewerOnly
+        ? []
+        : (subMap.auditLogs as unknown as RentalAppState['auditLogs']),
+    },
+    { viewerOnly }
+  );
 }
 
 export async function seedWorkspaceSubcollections(
@@ -296,6 +376,7 @@ export async function seedWorkspaceSubcollections(
   if (!isValidFirestoreId(uid)) return;
   const marker = serverTimestamp();
   const ops: BatchOp[] = [];
+  const viewers = sanitizeViewerEmails(state.viewerEmails);
 
   for (const subName of WORKSPACE_SUBCOLLECTIONS) {
     const items = state[subName] as unknown as Array<Record<string, unknown> & { id: string }>;
@@ -305,7 +386,7 @@ export async function seedWorkspaceSubcollections(
         type: 'set',
         subcollection: subName,
         id: item.id,
-        data: sanitizeEntityForFirestore(subName, item, uid, marker),
+        data: sanitizeEntityForFirestore(subName, item, uid, marker, viewers),
       });
     }
   }
@@ -320,6 +401,10 @@ export async function syncWorkspaceDeltaToFirestore(
 ): Promise<void> {
   if (!isValidFirestoreId(uid)) return;
 
+  const prevViewers = sanitizeViewerEmails(prevState.viewerEmails);
+  const nextViewers = sanitizeViewerEmails(nextState.viewerEmails);
+  const viewersChanged = JSON.stringify(prevViewers) !== JSON.stringify(nextViewers);
+
   if (hasWorkspaceRootChanged(prevState, nextState)) {
     const workspacePath = `workspaces/${uid}`;
     try {
@@ -327,6 +412,7 @@ export async function syncWorkspaceDeltaToFirestore(
         referenceDate: truncateString(nextState.referenceDate, 20),
         property: sanitizePropertyProfile(nextState.property),
         settings: sanitizeSystemSettings(nextState.settings),
+        viewerEmails: nextViewers,
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
@@ -346,6 +432,9 @@ export async function syncWorkspaceDeltaToFirestore(
     >;
     const { upserts, deletes } = computeSubcollectionDiff(prevList, nextList);
 
+    const effectiveUpserts =
+      viewersChanged && isViewerReadableSubcollection(subName) ? nextList : upserts;
+
     for (const delId of deletes) {
       if (!isValidFirestoreId(delId)) continue;
       ops.push({
@@ -355,13 +444,13 @@ export async function syncWorkspaceDeltaToFirestore(
       });
     }
 
-    for (const item of upserts) {
+    for (const item of effectiveUpserts) {
       if (!isValidFirestoreId(item.id)) continue;
       ops.push({
         type: 'set',
         subcollection: subName,
         id: item.id,
-        data: sanitizeEntityForFirestore(subName, item, uid, marker),
+        data: sanitizeEntityForFirestore(subName, item, uid, marker, nextViewers),
       });
     }
   }

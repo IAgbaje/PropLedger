@@ -46,6 +46,7 @@
         "referenceDate": { "type": "string", "maxLength": 20 },
         "property": { "type": "object" },
         "settings": { "type": "object" },
+        "viewerEmails": { "type": "array", "description": "Read-only non-administrative viewer email allowlist (max 25)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -61,9 +62,13 @@
         "code": { "type": "string", "minLength": 1, "maxLength": 64 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "type": { "type": "string", "enum": ["Bedroom", "Room", "Room & Parlour", "Shop", "Kiosk", "Container Shop", "Other"] },
+        "apartmentCategory": { "type": "string", "enum": ["Residential", "Commercial"] },
+        "apartmentType": { "type": "string", "maxLength": 120 },
+        "features": { "type": "array", "description": "Optional list of apartment/unit features." },
         "floorOrWing": { "type": "string", "maxLength": 80 },
         "occupancyStatus": { "type": "string", "enum": ["Occupied", "Vacant", "Under Maintenance"] },
         "notes": { "type": "string", "maxLength": 1000 },
+        "viewerEmails": { "type": "array" },
         "syncedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "id", "code", "name", "type", "floorOrWing", "occupancyStatus", "syncedAt"]
@@ -88,6 +93,7 @@
         "historicalLateCycles": { "type": "number" },
         "createdAt": { "type": "string", "maxLength": 40 },
         "notes": { "type": "string", "maxLength": 1000 },
+        "viewerEmails": { "type": "array" },
         "syncedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "id", "firstName", "lastName", "phone", "email", "archived", "notificationsPaused", "historicalLateCycles", "createdAt", "syncedAt"]
@@ -112,6 +118,7 @@
         "previousAgreementId": { "type": "string", "maxLength": 128 },
         "exceptionNote": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "maxLength": 40 },
+        "viewerEmails": { "type": "array" },
         "syncedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "id", "tenantId", "unitId", "status", "rentCycle", "agreedRent", "securityLevy", "startDate", "endDate", "dueDate", "createdAt", "syncedAt"]
@@ -138,6 +145,7 @@
         "settledAt": { "type": "string", "maxLength": 40 },
         "settledLateDays": { "type": "number" },
         "createdAt": { "type": "string", "maxLength": 40 },
+        "viewerEmails": { "type": "array" },
         "syncedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "id", "agreementId", "tenantId", "unitId", "chargeType", "rentalPeriodLabel", "originalAmount", "dueDate", "underReview", "createdAt", "syncedAt"]
@@ -170,6 +178,7 @@
         "reversedAt": { "type": "string", "maxLength": 40 },
         "adjustedFromPaymentId": { "type": "string", "maxLength": 128 },
         "lastEditedAt": { "type": "string", "maxLength": 40 },
+        "viewerEmails": { "type": "array" },
         "syncedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "id", "systemRef", "tenantId", "agreementId", "unitId", "amount", "dateReceived", "dateRecorded", "method", "bankReference", "status", "allocations", "unappliedAmount", "notes", "recordedBy", "syncedAt"]
@@ -200,6 +209,7 @@
         "issuedDate": { "type": "string", "maxLength": 20 },
         "evidenceNote": { "type": "string", "maxLength": 500 },
         "cancellationReason": { "type": "string", "maxLength": 300 },
+        "viewerEmails": { "type": "array" },
         "syncedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "id", "paymentId", "paymentRef", "tenantId", "unitId", "amount", "datePaid", "rentalPeriodCovered", "securityLevyIncluded", "remainingBalanceAtPayment", "issuerContactId", "status", "createdAt", "slaDeadlineAt", "syncedAt"]

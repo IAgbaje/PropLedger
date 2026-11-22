@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
+  Copy,
+  Eye,
   FileText,
   Mail,
   MessageSquare,
@@ -15,6 +17,8 @@ import {
   Sun,
   Trash2,
   Type,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import { useIntegrations } from '../context/IntegrationContext';
 import { useRentalStore } from '../context/RentalStore';
@@ -56,6 +60,10 @@ export function SettingsAuditView() {
   const {
     state,
     computedObligations,
+    activeWorkspaceId,
+    setViewerPreviewMode,
+    addAuthorizedViewer,
+    removeAuthorizedViewer,
     setActiveTab,
     openComposerFor,
     updateSettings,
@@ -123,6 +131,11 @@ export function SettingsAuditView() {
   const [catCommissionEligible, setCatCommissionEligible] = useState(false);
   const [catFeedback, setCatFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
   const [cleanupResultMsg, setCleanupResultMsg] = useState('');
+
+  // Read-only viewer access controls
+  const [viewerEmailInput, setViewerEmailInput] = useState('');
+  const [viewerFeedback, setViewerFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [viewerLinkCopied, setViewerLinkCopied] = useState(false);
 
   useEffect(() => {
     setPropName(state.property.name);
@@ -912,6 +925,173 @@ export function SettingsAuditView() {
               >
                 <Trash2 className="w-4 h-4" />
                 <span>Clean Sample Contacts</span>
+              </button>
+            </div>
+          </section>
+
+          {/* Multi-User Read-Only Access & Preview */}
+          <section className="hig-card p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[var(--accent-ink)]" />
+                  <h2 className="hig-headline">Multi-User Read-Only Access &amp; Preview</h2>
+                </div>
+                <p className="hig-footnote mt-0.5">
+                  Authorize partners or stakeholders to sign in with Google and view units, occupants, arrears, and issued receipts without editing data or seeing tenant phone/email details.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewerPreviewMode(true)}
+                className="hig-btn-secondary whitespace-nowrap shrink-0"
+              >
+                <Eye className="w-4 h-4" />
+                <span>Preview Read-Only View</span>
+              </button>
+            </div>
+
+            {viewerFeedback && (
+              <div
+                className="p-3 rounded-xl text-[0.875rem]"
+                style={{
+                  backgroundColor:
+                    viewerFeedback.tone === 'success'
+                      ? 'var(--status-success-bg)'
+                      : 'var(--status-danger-bg)',
+                  color:
+                    viewerFeedback.tone === 'success'
+                      ? 'var(--status-success-ink)'
+                      : 'var(--status-danger-ink)',
+                }}
+              >
+                {viewerFeedback.text}
+              </div>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const res = addAuthorizedViewer(viewerEmailInput);
+                if (!res.ok) {
+                  setViewerFeedback({
+                    tone: 'error',
+                    text: res.error || 'Unable to authorize viewer email.',
+                  });
+                  return;
+                }
+                setViewerFeedback({
+                  tone: 'success',
+                  text: `Authorized ${viewerEmailInput.trim().toLowerCase()} for read-only portfolio access.`,
+                });
+                setViewerEmailInput('');
+                setTimeout(() => setViewerFeedback(null), 3500);
+              }}
+              className="hig-card-inset p-4 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+            >
+              <div className="sm:col-span-8">
+                <label htmlFor="settings-viewer-email-input" className="block hig-caption mb-1">
+                  Viewer Google Email Address
+                </label>
+                <input
+                  id="settings-viewer-email-input"
+                  type="email"
+                  value={viewerEmailInput}
+                  onChange={(e) => setViewerEmailInput(e.target.value)}
+                  placeholder="partner@example.com"
+                  className="hig-input w-full"
+                />
+              </div>
+              <div className="sm:col-span-4">
+                <button type="submit" className="hig-btn-primary w-full whitespace-nowrap">
+                  <UserPlus className="w-4 h-4" />
+                  <span>Grant Read-Only Access</span>
+                </button>
+              </div>
+            </form>
+
+            {(state.viewerEmails ?? []).length === 0 ? (
+              <p className="hig-caption px-1">
+                No external read-only viewers added yet. Add a Google account email above to share the read-only dashboard.
+              </p>
+            ) : (
+              <div
+                className="divide-y rounded-xl border overflow-hidden"
+                style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+              >
+                {(state.viewerEmails ?? []).map((email) => (
+                  <div
+                    key={email}
+                    className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      <span className="text-[0.875rem] font-semibold text-[var(--ink-primary)] truncate">
+                        {email}
+                      </span>
+                      <StatusBadge label="Read-Only Viewer" tone="neutral" />
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Revoke read-only access for ${email}`}
+                      onClick={() => {
+                        const res = removeAuthorizedViewer(email);
+                        if (res.ok) {
+                          setViewerFeedback({
+                            tone: 'success',
+                            text: `Revoked read-only access for ${email}.`,
+                          });
+                          setTimeout(() => setViewerFeedback(null), 3000);
+                        }
+                      }}
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[0.8125rem] font-medium"
+                      style={{
+                        backgroundColor: 'var(--status-danger-bg)',
+                        color: 'var(--status-danger-ink)',
+                      }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Revoke</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="hig-card-inset p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <span className="hig-subhead font-semibold text-[var(--ink-primary)] block">
+                  Shareable Read-Only Dashboard Link
+                </span>
+                <p className="hig-caption font-mono-nums truncate mt-0.5">
+                  {typeof window !== 'undefined'
+                    ? `${window.location.origin}/?${activeWorkspaceId ? `workspace=${activeWorkspaceId}&` : ''}view=readonly`
+                    : '/?view=readonly'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const shareUrl = `${window.location.origin}/?${
+                    activeWorkspaceId ? `workspace=${activeWorkspaceId}&` : ''
+                  }view=readonly`;
+                  if (navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(shareUrl).then(() => {
+                      setViewerLinkCopied(true);
+                      setTimeout(() => setViewerLinkCopied(false), 2500);
+                    });
+                  } else {
+                    setViewerLinkCopied(true);
+                    setTimeout(() => setViewerLinkCopied(false), 2500);
+                  }
+                }}
+                className="hig-btn-secondary whitespace-nowrap shrink-0"
+              >
+                {viewerLinkCopied ? (
+                  <CheckCircle2 className="w-4 h-4 text-[var(--status-success-ink)]" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+                <span>{viewerLinkCopied ? 'Link Copied' : 'Copy Read-Only Link'}</span>
               </button>
             </div>
           </section>

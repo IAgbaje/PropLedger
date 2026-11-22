@@ -1,8 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SEED_STATE } from '../data/seedData';
+import { normalizeFeaturesList, syncLegacyUnitType } from '../data/unitStructures';
 import type {
   AgeingBucket,
   Agreement,
+  ApartmentCategory,
   AuditLogEntry,
   BehaviourIndicator,
   CommissionPayout,
@@ -29,6 +31,7 @@ import type {
   Unit,
   UnitOccupancyStatus,
   UnitType,
+  WorkspaceRole,
 } from '../types/rental';
 import { sendEmailViaSmtp, sendSmsViaGateway } from '../utils/emailClient';
 import { formatTenantName } from '../utils/format';
@@ -49,6 +52,7 @@ import {
 } from '../utils/rentalEngine';
 import {
   ensureUserAndWorkspace,
+  findSharedWorkspaceForViewer,
   loadWorkspaceFromFirestore,
   seedWorkspaceSubcollections,
   syncWorkspaceDeltaToFirestore,
@@ -81,6 +85,12 @@ import {
   type CreateCycleObligationPayload,
   type PaymentEditPayload,
 } from '../utils/paymentReconciliation';
+import {
+  buildViewerPortfolioSummary,
+  isValidViewerEmail,
+  normalizeViewerEmail,
+  type ViewerPortfolioSummary,
+} from '../utils/viewerSummary';
 import { useIntegrations } from './IntegrationContext';
 import type { NavTab } from '../utils/headerActions';
 
@@ -170,6 +180,12 @@ export interface ComposerPrefill {
 
 interface RentalContextValue {
   state: RentalAppState;
+  workspaceRole: WorkspaceRole;
+  activeWorkspaceId: string | null;
+  viewerPreviewMode: boolean;
+  setViewerPreviewMode: (enabled: boolean) => void;
+  isReadOnlyViewer: boolean;
+  viewerSummary: ViewerPortfolioSummary;
   computedObligations: ComputedObligation[];
   effectiveReceipts: ReceiptRequest[];
   evaluatedCommitments: EvaluatedCommitment[];
@@ -210,6 +226,9 @@ interface RentalContextValue {
     code: string;
     name: string;
     type: UnitType;
+    apartmentCategory?: ApartmentCategory;
+    apartmentType?: string;
+    features?: string[];
     floorOrWing: string;
     occupancyStatus: UnitOccupancyStatus;
     notes?: string;
@@ -383,6 +402,8 @@ interface RentalContextValue {
   deleteSmsTemplate: (templateId: string) => void;
   addContact: (contact: Omit<StakeholderContact, 'id'>) => void;
   updateContact: (id: string, patch: Partial<StakeholderContact>) => void;
+  addAuthorizedViewer: (email: string) => { ok: boolean; error?: string };
+  removeAuthorizedViewer: (email: string) => { ok: boolean; error?: string };
   resetDemoData: () => void;
 }
 
@@ -402,6 +423,20 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     }
     return hydrateRentalState(SEED_STATE);
   });
+
+  const [workspaceRole, setWorkspaceRole] = useState<WorkspaceRole>('admin');
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
+  const [viewerPreviewMode, setViewerPreviewModeState] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('view') === 'readonly';
+    } catch {
+      return false;
+    }
+  });
+  const isReadOnlyViewer = workspaceRole === 'viewer' || viewerPreviewMode;
+  const isReadOnlyRef = useRef<boolean>(isReadOnlyViewer);
+  isReadOnlyRef.current = isReadOnlyViewer;
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [selectedTenantIdForDrawer, setSelectedTenantIdForDrawer] = useState<string | null>(null);
@@ -427,12 +462,28 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     throw firestoreError;
   }
 
+  const READ_ONLY_ERROR = 'Read-only view: administrative edits are disabled.';
+
+  const setViewerPreviewMode = useCallback((enabled: boolean) => {
+    if (workspaceRole === 'viewer') return;
+    setViewerPreviewModeState(enabled);
+    if (enabled) {
+      setSelectedTenantIdForDrawer(null);
+      setOpenRecordPaymentModal(false);
+      setEditingPaymentId(null);
+      setComposerOpen(false);
+      setCalendarSyncOpen(false);
+    }
+  }, [workspaceRole]);
+
   const openComposerFor = useCallback((prefill?: ComposerPrefill) => {
+    if (isReadOnlyRef.current) return;
     setComposerPrefill(prefill ?? null);
     setComposerOpen(true);
   }, []);
 
   const openCalendarSyncFor = useCallback((tenantId?: string) => {
+    if (isReadOnlyRef.current) return;
     setCalendarSyncTenantId(tenantId ?? null);
     setCalendarSyncOpen(true);
   }, []);
@@ -448,6 +499,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
       action: string,
       summary: string
     ) => {
+      if (isReadOnlyRef.current) return;
       setState((prev) => ({
         ...prev,
         auditLogs: [
@@ -460,12 +512,13 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
+    if (workspaceRole === 'viewer') return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
       // ignore quota errors
     }
-  }, [state]);
+  }, [state, workspaceRole]);
 
   // Hydrate or initialize Firestore workspace when authenticated & email-verified
   useEffect(() => {
@@ -473,18 +526,60 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     if (!gmailUser || !gmailUser.emailVerified) {
       hydratedUidRef.current = null;
       lastSyncedStateRef.current = null;
+      setWorkspaceRole('admin');
+      setActiveWorkspaceId(null);
       return;
     }
     const userId = gmailUser.uid;
-    if (hydratedUidRef.current === userId && lastSyncedStateRef.current) {
+    if (hydratedUidRef.current === userId && (lastSyncedStateRef.current || workspaceRole === 'viewer')) {
       return;
     }
 
     let cancelled = false;
     void (async () => {
       try {
+        let requestedWorkspaceId: string | null = null;
+        let forceOwn = false;
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const wsParam = params.get('workspace');
+          if (wsParam === 'own') forceOwn = true;
+          else if (wsParam) requestedWorkspaceId = wsParam;
+        } catch {
+          // ignore search parse errors
+        }
+
+        const isBootstrappedAdmin =
+          (gmailUser.email || '').trim().toLowerCase() === 'theibraheemagbaje@gmail.com';
+        const sharedWorkspaceId =
+          !forceOwn && (!isBootstrappedAdmin || Boolean(requestedWorkspaceId))
+            ? await findSharedWorkspaceForViewer(gmailUser, requestedWorkspaceId)
+            : null;
+        if (cancelled) return;
+
+        if (sharedWorkspaceId) {
+          const viewerState = await loadWorkspaceFromFirestore(sharedWorkspaceId, { viewerOnly: true });
+          if (cancelled) return;
+          if (viewerState) {
+            hydratedUidRef.current = userId;
+            isHydratingCloudRef.current = true;
+            lastSyncedStateRef.current = null;
+            setWorkspaceRole('viewer');
+            setActiveWorkspaceId(sharedWorkspaceId);
+            setSelectedTenantIdForDrawer(null);
+            setOpenRecordPaymentModal(false);
+            setEditingPaymentId(null);
+            setComposerOpen(false);
+            setCalendarSyncOpen(false);
+            setState(viewerState);
+            return;
+          }
+        }
+
         const { isNewWorkspace } = await ensureUserAndWorkspace(gmailUser, stateRef.current);
         if (cancelled) return;
+        setWorkspaceRole('admin');
+        setActiveWorkspaceId(userId);
         if (isNewWorkspace) {
           await seedWorkspaceSubcollections(userId, stateRef.current);
           if (cancelled) return;
@@ -512,10 +607,11 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, gmailUser]);
+  }, [authReady, gmailUser, workspaceRole]);
 
-  // Incremental delta sync to Firestore on local mutations
+  // Incremental delta sync to Firestore on local mutations (strictly admin only)
   useEffect(() => {
+    if (workspaceRole === 'viewer') return;
     if (isHydratingCloudRef.current) {
       isHydratingCloudRef.current = false;
       return;
@@ -540,7 +636,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
       .catch((err) => {
         setFirestoreError(err instanceof Error ? err : new Error(String(err)));
       });
-  }, [state, authReady, gmailUser]);
+  }, [state, authReady, gmailUser, workspaceRole]);
 
   // Periodic tick to evaluate scheduled Email/SMS queue
   useEffect(() => {
@@ -678,7 +774,13 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     }));
   }, [computedObligations]);
 
+  const viewerSummary = useMemo(
+    () => buildViewerPortfolioSummary(state, computedObligations, effectiveReceipts),
+    [state, computedObligations, effectiveReceipts]
+  );
+
   const createUnit: RentalContextValue['createUnit'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const codeTrimmed = input.code.trim();
     if (!codeTrimmed || !input.name.trim()) {
       return { ok: false, error: 'Unit code and name are required.' };
@@ -686,11 +788,19 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     if (state.units.some((u) => u.code.toLowerCase() === codeTrimmed.toLowerCase())) {
       return { ok: false, error: `Unit code "${codeTrimmed}" already exists.` };
     }
+    const cleanApartmentType = input.apartmentType?.trim() || undefined;
+    const cleanFeatures = normalizeFeaturesList(input.features);
+    const syncedType = input.apartmentCategory
+      ? syncLegacyUnitType(input.type, input.apartmentCategory, cleanApartmentType)
+      : input.type;
     const newUnit: Unit = {
       id: uid('u'),
       code: codeTrimmed,
       name: input.name.trim(),
-      type: input.type,
+      type: syncedType,
+      ...(input.apartmentCategory ? { apartmentCategory: input.apartmentCategory } : {}),
+      ...(cleanApartmentType ? { apartmentType: cleanApartmentType } : {}),
+      ...(cleanFeatures.length > 0 ? { features: cleanFeatures } : {}),
       floorOrWing: input.floorOrWing.trim() || 'Ground Floor',
       occupancyStatus: input.occupancyStatus,
       notes: input.notes?.trim(),
@@ -714,6 +824,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateUnitStatus: RentalContextValue['updateUnitStatus'] = (unitId, status, notes) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const target = prev.units.find((u) => u.id === unitId);
       if (!target) return prev;
@@ -738,6 +849,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const createTenant: RentalContextValue['createTenant'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const first = input.firstName.trim();
     const last = input.lastName.trim();
     const alias = input.alias?.trim() || '';
@@ -778,6 +890,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateTenant: RentalContextValue['updateTenant'] = (tenantId, patch) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const target = prev.tenants.find((t) => t.id === tenantId);
       if (!target) return prev;
@@ -803,6 +916,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     unitId,
     payload
   ) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const res = applyUnitEditAndOccupant(stateRef.current, unitId, payload, uid);
     if (!res.ok || !res.state) {
       return { ok: false, error: res.error || 'Could not update unit details.' };
@@ -812,6 +926,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteUnit: RentalContextValue['deleteUnit'] = (unitId) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const res = applyUnitDelete(stateRef.current, unitId, uid);
     if (!res.ok || !res.state) {
       return { ok: false, error: res.error || 'Could not delete unit.' };
@@ -824,6 +939,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     tenantId,
     payload
   ) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const res = applyTenantEdit(stateRef.current, tenantId, payload, uid);
     if (!res.ok || !res.state) {
       return { ok: false, error: res.error || 'Could not update tenant details.' };
@@ -833,6 +949,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteTenant: RentalContextValue['deleteTenant'] = (tenantId) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const res = applyTenantDelete(stateRef.current, tenantId, uid);
     if (!res.ok || !res.state) {
       return { ok: false, error: res.error || 'Could not delete tenant.' };
@@ -849,6 +966,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     paused,
     reason
   ) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const target = prev.tenants.find((t) => t.id === tenantId);
       if (!target) return prev;
@@ -881,6 +999,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     indicator,
     reason
   ) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const target = prev.tenants.find((t) => t.id === tenantId);
       if (!target) return prev;
@@ -911,6 +1030,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const createAgreement: RentalContextValue['createAgreement'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     if (input.agreedRent <= 0) {
       return { ok: false, error: 'Agreed rent must be greater than ₦0.' };
     }
@@ -998,6 +1118,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const renewAgreement: RentalContextValue['renewAgreement'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const oldAg = state.agreements.find((a) => a.id === input.previousAgreementId);
     if (!oldAg) return { ok: false, error: 'Previous agreement not found.' };
     if (input.agreedRent <= 0) return { ok: false, error: 'Agreed rent must be positive.' };
@@ -1085,6 +1206,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     underReview,
     reason
   ) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const ob = prev.obligations.find((o) => o.id === obligationId);
       if (!ob) return prev;
@@ -1113,6 +1235,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const recordPayment: RentalContextValue['recordPayment'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     if (!Number.isFinite(input.amount) || input.amount <= 0) {
       return { ok: false, error: 'Payment amount must be greater than ₦0.' };
     }
@@ -1468,6 +1591,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const editPayment: RentalContextValue['editPayment'] = (paymentId, payload) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const res = applyPaymentEdit(stateRef.current, paymentId, payload, uid);
     if (!res.ok) {
       return { ok: false, error: res.error };
@@ -1477,6 +1601,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const createCycleObligation: RentalContextValue['createCycleObligation'] = (payload) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const res = applyCreateCycleObligation(stateRef.current, payload, uid);
     if (!res.ok) {
       return { ok: false, error: res.error };
@@ -1490,6 +1615,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const reversePayment: RentalContextValue['reversePayment'] = (paymentId, reason) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     if (!reason.trim()) {
       return { ok: false, error: 'A reversal reason is required for the audit log.' };
     }
@@ -1585,6 +1711,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const acknowledgeReceipt: RentalContextValue['acknowledgeReceipt'] = (receiptId, note) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const req = prev.receiptRequests.find((r) => r.id === receiptId);
       if (!req) return prev;
@@ -1621,6 +1748,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     issuedDate,
     evidenceNote
   ) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const req = prev.receiptRequests.find((r) => r.id === receiptId);
       if (!req) return prev;
@@ -1656,6 +1784,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const cancelReceipt: RentalContextValue['cancelReceipt'] = (receiptId, reason) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const req = prev.receiptRequests.find((r) => r.id === receiptId);
       if (!req) return prev;
@@ -1683,6 +1812,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     notificationId,
     forceSucceed = true
   ) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const n = prev.notifications.find((item) => item.id === notificationId);
       if (!n) return prev;
@@ -1717,6 +1847,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
 
   const appendNotifications: RentalContextValue['appendNotifications'] = useCallback(
     (records, auditAction = 'Custom Message Recorded', auditSummary) => {
+      if (isReadOnlyRef.current) return;
       if (records.length === 0) return;
       setState((prev) => ({
         ...prev,
@@ -1739,6 +1870,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
 
   const updateNotificationRecord: RentalContextValue['updateNotificationRecord'] = useCallback(
     (notificationId, patch, auditAction, auditSummary) => {
+      if (isReadOnlyRef.current) return;
       setState((prev) => {
         const existing = prev.notifications.find((n) => n.id === notificationId);
         if (!existing) return prev;
@@ -1773,6 +1905,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
 
   const cancelScheduledNotification: RentalContextValue['cancelScheduledNotification'] = useCallback(
     (notificationId, reason) => {
+      if (isReadOnlyRef.current) return;
       setState((prev) => {
         const existing = prev.notifications.find((n) => n.id === notificationId);
         if (!existing) return prev;
@@ -1807,6 +1940,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
 
   const rescheduleNotification: RentalContextValue['rescheduleNotification'] = useCallback(
     (notificationId, scheduledAtIso, overrideQuietHours) => {
+      if (isReadOnlyRef.current) return;
       setState((prev) => {
         const existing = prev.notifications.find((n) => n.id === notificationId);
         if (!existing) return prev;
@@ -1851,8 +1985,9 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     return state.notifications.filter((n) => n.status === 'Queued' && !n.cancelledAt).length;
   }, [state.notifications]);
 
-  // Automatic background queue dispatch for Server SMTP & SMS Webhook Gateway when enabled
+  // Automatic background queue dispatch for Server SMTP & SMS Webhook Gateway when enabled (admin only)
   useEffect(() => {
+    if (isReadOnlyViewer) return;
     if (state.settings.globalNotificationsPaused) return;
     if (dueScheduledNotifications.length === 0) return;
 
@@ -1990,9 +2125,16 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     state.settings.quietHoursStart,
     state.settings.smsUnitCostNaira,
     updateNotificationRecord,
+    isReadOnlyViewer,
   ]);
 
   const runScheduledReminders: RentalContextValue['runScheduledReminders'] = () => {
+    if (isReadOnlyRef.current) {
+      return {
+        createdCount: 0,
+        message: READ_ONLY_ERROR,
+      };
+    }
     if (state.settings.globalNotificationsPaused) {
       return {
         createdCount: 0,
@@ -2126,6 +2268,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const recordCommitment: RentalContextValue['recordCommitment'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     if (input.promisedAmount <= 0) {
       return { ok: false, error: 'Promised amount must be greater than ₦0.' };
     }
@@ -2168,6 +2311,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     newDate,
     reason
   ) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const target = prev.commitments.find((c) => c.id === commitmentId);
       if (!target) return prev;
@@ -2192,6 +2336,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const cancelCommitment: RentalContextValue['cancelCommitment'] = (commitmentId, reason) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const target = prev.commitments.find((c) => c.id === commitmentId);
       if (!target) return prev;
@@ -2216,6 +2361,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const recordCommissionPayout: RentalContextValue['recordCommissionPayout'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     if (input.amount <= 0) return { ok: false, error: 'Payout amount must be positive.' };
     const lawyer = state.contacts.find((c) => c.role === 'Lawyer');
     const payout: CommissionPayout = {
@@ -2247,6 +2393,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const recordExpense: RentalContextValue['recordExpense'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const validated = buildValidatedExpenseFields(input, stateRef.current.units);
     if (!validated.ok || !validated.fields) {
       return { ok: false, error: validated.error || 'Could not validate expense details.' };
@@ -2278,6 +2425,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const editExpense: RentalContextValue['editExpense'] = (expenseId, input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const res = applyEditExpense(stateRef.current, expenseId, input, uid);
     if (!res.ok) {
       return { ok: false, error: res.error || 'Could not update expense record.' };
@@ -2287,6 +2435,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const recordMaintenance: RentalContextValue['recordMaintenance'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const res = applyRecordMaintenanceWithOptionalExpense(stateRef.current, input, uid);
     if (!res.ok) {
       return { ok: false, error: res.error || 'Could not log maintenance activity.' };
@@ -2296,6 +2445,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const editMaintenance: RentalContextValue['editMaintenance'] = (maintenanceId, input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const res = applyEditMaintenance(stateRef.current, maintenanceId, input, uid);
     if (!res.ok) {
       return { ok: false, error: res.error || 'Could not update maintenance ticket.' };
@@ -2310,6 +2460,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     resolutionDetails,
     cost
   ) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const target = prev.maintenance.find((m) => m.id === id);
       if (!target) return prev;
@@ -2342,6 +2493,9 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const commitTenancyImport: RentalContextValue['commitTenancyImport'] = (rows, filename) => {
+    if (isReadOnlyRef.current) {
+      return { unitsCreated: 0, tenantsCreated: 0, agreementsCreated: 0 };
+    }
     let unitsCreated = 0;
     let tenantsCreated = 0;
     let agreementsCreated = 0;
@@ -2355,11 +2509,18 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
       for (const r of rows) {
         let unit = units.find((u) => u.code.toLowerCase() === r.unitCode.toLowerCase());
         if (!unit) {
+          const cleanFeatures = normalizeFeaturesList(r.features);
+          const syncedType = r.apartmentCategory
+            ? syncLegacyUnitType(r.unitType, r.apartmentCategory, r.apartmentType)
+            : r.unitType;
           unit = {
             id: uid('u'),
             code: r.unitCode,
             name: r.unitName,
-            type: r.unitType,
+            type: syncedType,
+            ...(r.apartmentCategory ? { apartmentCategory: r.apartmentCategory } : {}),
+            ...(r.apartmentType?.trim() ? { apartmentType: r.apartmentType.trim() } : {}),
+            ...(cleanFeatures.length > 0 ? { features: cleanFeatures } : {}),
             floorOrWing: r.floorOrWing,
             occupancyStatus: 'Occupied',
           };
@@ -2462,6 +2623,9 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     filename,
     createBackfillReceipts
   ) => {
+    if (isReadOnlyRef.current) {
+      return { paymentsImported: 0, skippedUnmatched: rows.length, totalAmount: 0 };
+    }
     let paymentsImported = 0;
     let skippedUnmatched = 0;
     let totalAmount = 0;
@@ -2585,6 +2749,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateSettings: RentalContextValue['updateSettings'] = (patch, reason) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => ({
       ...prev,
       settings: { ...prev.settings, ...patch },
@@ -2603,6 +2768,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updatePropertyProfile: RentalContextValue['updatePropertyProfile'] = (patch) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => ({
       ...prev,
       property: { ...prev.property, ...patch },
@@ -2620,6 +2786,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addCustomPaymentCategory: RentalContextValue['addCustomPaymentCategory'] = (input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const label = input.label.trim();
     if (!label) {
       return { ok: false, error: 'Category name is required.' };
@@ -2669,6 +2836,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteCustomPaymentCategory: RentalContextValue['deleteCustomPaymentCategory'] = (categoryId) => {
+    if (isReadOnlyRef.current) return;
     const current = stateRef.current;
     const existingList = current.settings.customPaymentCategories ?? [];
     const target = existingList.find((c) => c.id === categoryId);
@@ -2696,6 +2864,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const cleanSampleTenantContacts: RentalContextValue['cleanSampleTenantContacts'] = () => {
+    if (isReadOnlyRef.current) return { cleanedCount: 0 };
     const current = stateRef.current;
     const { tenants: cleanedTenants, cleanedCount } = stripSyntheticTenantContacts(current.tenants);
     if (cleanedCount === 0) {
@@ -2722,6 +2891,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const saveSmsTemplate: RentalContextValue['saveSmsTemplate'] = useCallback((input) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
     const nameTrim = input.name.trim();
     const bodyTrim = input.body.trim();
     if (!nameTrim) {
@@ -2769,6 +2939,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const deleteSmsTemplate: RentalContextValue['deleteSmsTemplate'] = useCallback((templateId) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const target = prev.smsTemplates.find((t) => t.id === templateId);
       if (!target) return prev;
@@ -2791,6 +2962,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const addContact: RentalContextValue['addContact'] = (contact) => {
+    if (isReadOnlyRef.current) return;
     const newC: StakeholderContact = { ...contact, id: uid('c') };
     setState((prev) => ({
       ...prev,
@@ -2809,6 +2981,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateContact: RentalContextValue['updateContact'] = (id, patch) => {
+    if (isReadOnlyRef.current) return;
     setState((prev) => {
       const target = prev.contacts.find((c) => c.id === id);
       if (!target) return prev;
@@ -2829,7 +3002,80 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const addAuthorizedViewer: RentalContextValue['addAuthorizedViewer'] = (rawEmail) => {
+    if (workspaceRole !== 'admin' || isReadOnlyRef.current) {
+      return { ok: false, error: READ_ONLY_ERROR };
+    }
+    const email = normalizeViewerEmail(rawEmail);
+    if (!isValidViewerEmail(email)) {
+      return { ok: false, error: 'Enter a valid Gmail/email address for the read-only viewer.' };
+    }
+    const current = stateRef.current;
+    const ownerEmail = normalizeViewerEmail(gmailUser?.email || current.property.managerEmail || '');
+    if (ownerEmail && email === ownerEmail) {
+      return { ok: false, error: 'The workspace admin account already has full administrative access.' };
+    }
+    const existing = current.viewerEmails ?? [];
+    if (existing.includes(email)) {
+      return { ok: false, error: `${email} is already listed as a read-only viewer.` };
+    }
+    if (existing.length >= 25) {
+      return { ok: false, error: 'Maximum of 25 read-only viewer accounts supported.' };
+    }
+    const nextViewers = [...existing, email];
+    const nextState: RentalAppState = {
+      ...current,
+      viewerEmails: nextViewers,
+      auditLogs: [
+        makeAudit(
+          current.property.managerName,
+          'Settings',
+          'viewer-acl',
+          'Read-Only Viewer Added',
+          `Granted non-administrative read-only dashboard access to ${email}.`,
+          { newValue: email }
+        ),
+        ...current.auditLogs,
+      ],
+    };
+    stateRef.current = nextState;
+    setState(nextState);
+    return { ok: true };
+  };
+
+  const removeAuthorizedViewer: RentalContextValue['removeAuthorizedViewer'] = (rawEmail) => {
+    if (workspaceRole !== 'admin' || isReadOnlyRef.current) {
+      return { ok: false, error: READ_ONLY_ERROR };
+    }
+    const email = normalizeViewerEmail(rawEmail);
+    const current = stateRef.current;
+    const existing = current.viewerEmails ?? [];
+    if (!existing.includes(email)) {
+      return { ok: false, error: 'Viewer email not found.' };
+    }
+    const nextViewers = existing.filter((e) => e !== email);
+    const nextState: RentalAppState = {
+      ...current,
+      viewerEmails: nextViewers,
+      auditLogs: [
+        makeAudit(
+          current.property.managerName,
+          'Settings',
+          'viewer-acl',
+          'Read-Only Viewer Removed',
+          `Revoked read-only dashboard access for ${email}.`,
+          { previousValue: email }
+        ),
+        ...current.auditLogs,
+      ],
+    };
+    stateRef.current = nextState;
+    setState(nextState);
+    return { ok: true };
+  };
+
   const resetDemoData = () => {
+    if (isReadOnlyRef.current) return;
     localStorage.removeItem(STORAGE_KEY);
     setState(hydrateRentalState(SEED_STATE));
   };
@@ -2838,6 +3084,12 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     <RentalContext.Provider
       value={{
         state,
+        workspaceRole,
+        activeWorkspaceId,
+        viewerPreviewMode,
+        setViewerPreviewMode,
+        isReadOnlyViewer,
+        viewerSummary,
         computedObligations,
         effectiveReceipts,
         evaluatedCommitments,
@@ -2911,6 +3163,8 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
         deleteSmsTemplate,
         addContact,
         updateContact,
+        addAuthorizedViewer,
+        removeAuthorizedViewer,
         resetDemoData,
       }}
     >

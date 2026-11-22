@@ -112,3 +112,33 @@ test('search filters match tenant aliases across home, shop, and kiosk units', (
   assert.equal(matchedAgs.length, 1);
   assert.equal(matchedAgs[0].id, 'ag-kiosk-test');
 });
+
+test('search filters match apartmentCategory, apartmentType, and unit features', () => {
+  const customUnits = SEED_STATE.units.map((u, i) =>
+    i === 0
+      ? {
+          ...u,
+          apartmentCategory: 'Residential' as const,
+          apartmentType: 'Mini Flat (Self-Contained with Balcony)',
+          features: ['Balcony', 'Prepaid Meter'],
+        }
+      : u
+  );
+
+  const byType = filterUnitsByQuery(customUnits, SEED_STATE.agreements, SEED_STATE.tenants, 'Self-Contained with Balcony');
+  assert.equal(byType.length, 1);
+  assert.equal(byType[0].id, customUnits[0].id);
+
+  const byFeature = filterUnitsByQuery(customUnits, SEED_STATE.agreements, SEED_STATE.tenants, 'Prepaid Meter');
+  assert.equal(byFeature.length, 1);
+  assert.equal(byFeature[0].id, customUnits[0].id);
+
+  const tenantsByFeature = filterTenantsByQuery(
+    SEED_STATE.tenants,
+    SEED_STATE.agreements,
+    customUnits,
+    'Balcony'
+  );
+  assert.equal(tenantsByFeature.length >= 1, true);
+});
+
