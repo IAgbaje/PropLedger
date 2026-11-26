@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   Building2,
+  CalendarClock,
   CheckCircle2,
   Eye,
   FileCheck2,
@@ -12,12 +13,33 @@ import {
 } from 'lucide-react';
 import { useIntegrations } from '../context/IntegrationContext';
 import { useRentalStore } from '../context/RentalStore';
-import { formatNaira } from '../utils/format';
+import { formatDateShort, formatNaira } from '../utils/format';
+import type { NextRentDueUrgency } from '../utils/multiYearArrears';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { StatusBadge } from './StatusBadge';
 import { SearchInput } from './TableToolbarControls';
 
-type ViewerSectionTab = 'units' | 'arrears' | 'receipts';
+type ViewerSectionTab = 'units' | 'next-dues' | 'arrears' | 'receipts';
+
+function getNextDueColors(urgency?: NextRentDueUrgency) {
+  if (urgency === 'Overdue') {
+    return { bg: 'var(--status-danger-bg)', ink: 'var(--status-danger-ink)' };
+  }
+  if (urgency === 'Due Soon') {
+    return { bg: 'var(--status-warning-bg)', ink: 'var(--status-warning-ink)' };
+  }
+  if (urgency === 'Upcoming') {
+    return { bg: 'var(--status-info-bg)', ink: 'var(--status-info-ink)' };
+  }
+  return { bg: 'var(--status-neutral-bg)', ink: 'var(--status-neutral-ink)' };
+}
+
+function formatCountdown(daysUntilDue?: number): string {
+  if (daysUntilDue === undefined) return '—';
+  if (daysUntilDue < 0) return `${Math.abs(daysUntilDue)}d overdue`;
+  if (daysUntilDue === 0) return 'Due today';
+  return `in ${daysUntilDue}d`;
+}
 
 function getReceiptTone(
   status: string
@@ -47,6 +69,7 @@ export function ViewerDashboardView() {
   } = useIntegrations();
   const [section, setSection] = useState<ViewerSectionTab>('units');
   const [search, setSearch] = useState('');
+  const [dueUrgencyFilter, setDueUrgencyFilter] = useState<'all' | NextRentDueUrgency>('all');
   const [arrearsOnlyOverdue, setArrearsOnlyOverdue] = useState(false);
   const [receiptFilter, setReceiptFilter] = useState<'all' | 'issued' | 'pending'>('all');
 
@@ -65,6 +88,8 @@ export function ViewerDashboardView() {
         u.occupancyStatus,
         u.occupantDisplayName,
         u.occupantAlias || '',
+        u.nextRentPeriodLabel || '',
+        u.nextRentDueDate || '',
         u.latestReceiptNumber || '',
         u.latestReceiptStatus,
       ]
@@ -73,6 +98,27 @@ export function ViewerDashboardView() {
       return searchable.includes(q);
     });
   }, [viewerSummary.units, q]);
+
+  const filteredUpcomingDues = useMemo(() => {
+    return viewerSummary.upcomingDues.filter((item) => {
+      if (dueUrgencyFilter !== 'all' && item.urgency !== dueUrgencyFilter) return false;
+      if (!q) return true;
+      const searchable = [
+        item.unitCode,
+        item.unitName,
+        item.apartmentCategory,
+        item.displayType,
+        item.tenantName,
+        item.tenantAlias || '',
+        item.periodLabel,
+        item.dueDate,
+        item.source,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return searchable.includes(q);
+    });
+  }, [viewerSummary.upcomingDues, dueUrgencyFilter, q]);
 
   const filteredArrears = useMemo(() => {
     return viewerSummary.arrears.filter((row) => {
@@ -284,7 +330,7 @@ export function ViewerDashboardView() {
             </div>
             <h1 className="hig-title-1 mt-2">{state.property.name}</h1>
             <p className="hig-callout mt-1">
-              View unit occupancy, tenants with outstanding arrears, and official receipt issuance status. Editing and administrative controls are disabled in this view.
+              View unit occupancy, upcoming rent due dates, outstanding arrears, and official receipt issuance status. Editing and administrative controls are disabled in this view.
             </p>
           </div>
         </div>
@@ -320,7 +366,7 @@ export function ViewerDashboardView() {
       </div>
 
       {/* Summary KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
         <div className="hig-card p-4 sm:p-5 space-y-1.5 sm:space-y-2">
           <div className="flex items-center justify-between">
             <span className="hig-caption font-semibold uppercase tracking-wider">
@@ -339,6 +385,32 @@ export function ViewerDashboardView() {
             {kpis.maintenanceUnits > 0 ? ` · ${kpis.maintenanceUnits} Maintenance` : ''}
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setSection('next-dues')}
+          className="hig-card p-4 sm:p-5 space-y-1.5 sm:space-y-2 text-left hover:border-[var(--accent)] transition-colors"
+          data-testid="viewer-kpi-next-due"
+        >
+          <div className="flex items-center justify-between">
+            <span className="hig-caption font-semibold uppercase tracking-wider">
+              Next Rent Due
+            </span>
+            <CalendarClock className="w-4 h-4 text-[var(--accent-ink)]" />
+          </div>
+          <div className="text-[1.375rem] sm:text-[1.625rem] font-semibold font-mono-nums tracking-tight text-[var(--ink-primary)]">
+            {kpis.nextUpcomingDueDate ? formatDateShort(kpis.nextUpcomingDueDate) : 'None Scheduled'}
+            {kpis.nextUpcomingUnitCode && (
+              <span className="text-[0.8125rem] font-medium text-[var(--accent-ink)] ml-2">
+                {kpis.nextUpcomingUnitCode} ({formatCountdown(kpis.nextUpcomingDays)})
+              </span>
+            )}
+          </div>
+          <p className="hig-footnote font-mono-nums">
+            {kpis.dueWithin30DaysCount} due ≤ 30d · {kpis.dueWithin90DaysCount} due ≤ 90d
+            {kpis.overdueRentCyclesCount > 0 ? ` · ${kpis.overdueRentCyclesCount} overdue` : ''}
+          </p>
+        </button>
 
         <div className="hig-card p-4 sm:p-5 space-y-1.5 sm:space-y-2">
           <div className="flex items-center justify-between">
@@ -398,17 +470,27 @@ export function ViewerDashboardView() {
       </div>
 
       {/* Section Switcher & Search */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="hig-segmented w-full lg:w-fit" role="tablist" aria-label="Read-only sections">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="hig-segmented w-full xl:w-fit overflow-x-auto" role="tablist" aria-label="Read-only sections">
           <button
             type="button"
             role="tab"
             aria-selected={section === 'units'}
             data-active={section === 'units'}
             onClick={() => setSection('units')}
-            className="hig-segmented-item"
+            className="hig-segmented-item whitespace-nowrap"
           >
             All Units &amp; Occupants ({kpis.totalUnits})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'next-dues'}
+            data-active={section === 'next-dues'}
+            onClick={() => setSection('next-dues')}
+            className="hig-segmented-item whitespace-nowrap"
+          >
+            Next Rents Due ({viewerSummary.upcomingDues.length})
           </button>
           <button
             type="button"
@@ -416,7 +498,7 @@ export function ViewerDashboardView() {
             aria-selected={section === 'arrears'}
             data-active={section === 'arrears'}
             onClick={() => setSection('arrears')}
-            className="hig-segmented-item"
+            className="hig-segmented-item whitespace-nowrap"
           >
             Who Owes / Arrears ({kpis.owingTenantsCount})
           </button>
@@ -426,13 +508,36 @@ export function ViewerDashboardView() {
             aria-selected={section === 'receipts'}
             data-active={section === 'receipts'}
             onClick={() => setSection('receipts')}
-            className="hig-segmented-item"
+            className="hig-segmented-item whitespace-nowrap"
           >
             Receipts Issued ({kpis.totalReceiptRecords})
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {section === 'next-dues' && (
+            <div className="hig-segmented" role="group" aria-label="Due date window filter">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'Overdue', label: 'Overdue' },
+                  { id: 'Due Soon', label: '≤ 30d' },
+                  { id: 'Upcoming', label: '31–90d' },
+                  { id: 'Scheduled', label: '> 90d' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-active={dueUrgencyFilter === opt.id}
+                  onClick={() => setDueUrgencyFilter(opt.id)}
+                  className="hig-segmented-item !min-h-[36px] !px-2.5 !text-[0.75rem]"
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
           {section === 'arrears' && (
             <button
               type="button"
@@ -475,7 +580,7 @@ export function ViewerDashboardView() {
           <SearchInput
             value={search}
             onChange={setSearch}
-            placeholder="Search unit, tenant, or receipt..."
+            placeholder="Search unit, tenant, due date, or receipt..."
             ariaLabel="Search read-only portfolio view"
             className="w-full sm:w-72"
           />
@@ -492,86 +597,136 @@ export function ViewerDashboardView() {
           ) : (
             <>
               <div className="md:hidden divide-y divide-[var(--border-hairline)]">
-                {filteredUnits.map((u) => (
-                  <div key={u.unitId} className="p-4 space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[var(--ink-primary)]">
-                          {u.unitCode} · {u.unitName}
+                {filteredUnits.map((u) => {
+                  const dueColors = getNextDueColors(u.nextRentUrgency);
+                  return (
+                    <div key={u.unitId} className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--ink-primary)]">
+                            {u.unitCode} · {u.unitName}
+                          </div>
+                          <div className="hig-caption mt-0.5">
+                            {u.apartmentCategory} · {u.displayType} · {u.floorOrWing}
+                          </div>
                         </div>
-                        <div className="hig-caption mt-0.5">
-                          {u.apartmentCategory} · {u.displayType} · {u.floorOrWing}
-                        </div>
-                      </div>
-                      <StatusBadge
-                        label={u.occupancyStatus}
-                        tone={
-                          u.occupancyStatus === 'Occupied'
-                            ? 'success'
-                            : u.occupancyStatus === 'Vacant'
-                            ? 'warning'
-                            : 'neutral'
-                        }
-                      />
-                    </div>
-
-                    {u.features.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {u.features.map((feat) => (
-                          <span
-                            key={feat}
-                            className="px-2 py-0.5 rounded-md text-[0.6875rem] font-medium border"
-                            style={{
-                              backgroundColor: 'var(--bg-surface-secondary)',
-                              borderColor: 'var(--border-hairline)',
-                              color: 'var(--ink-secondary)',
-                            }}
-                          >
-                            {feat}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-2 gap-2 text-[0.8125rem] pt-1">
-                      <div>
-                        <span className="hig-caption block">Tenant / Occupant</span>
-                        <span className="font-medium text-[var(--ink-primary)]">
-                          {u.occupantDisplayName}
-                        </span>
-                      </div>
-                      <div className="text-right">
-                        <span className="hig-caption block">Arrears Balance</span>
-                        <span
-                          className="font-mono-nums font-semibold"
-                          style={{
-                            color:
-                              u.totalOwed > 0
-                                ? 'var(--status-danger-ink)'
-                                : 'var(--status-success-ink)',
-                          }}
-                        >
-                          {u.totalOwed > 0 ? formatNaira(u.totalOwed) : 'Settled (₦0)'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-hairline)]">
-                      <span className="hig-caption">Latest Receipt</span>
-                      <div className="flex items-center gap-2">
-                        {u.latestReceiptNumber && (
-                          <span className="font-mono-nums text-[0.75rem] text-[var(--ink-primary)]">
-                            #{u.latestReceiptNumber}
-                          </span>
-                        )}
                         <StatusBadge
-                          label={u.latestReceiptStatus}
-                          tone={getReceiptTone(u.latestReceiptStatus)}
+                          label={u.occupancyStatus}
+                          tone={
+                            u.occupancyStatus === 'Occupied'
+                              ? 'success'
+                              : u.occupancyStatus === 'Vacant'
+                              ? 'warning'
+                              : 'neutral'
+                          }
                         />
                       </div>
+
+                      {u.features.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {u.features.map((feat) => (
+                            <span
+                              key={feat}
+                              className="px-2 py-0.5 rounded-md text-[0.6875rem] font-medium border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-secondary)',
+                                borderColor: 'var(--border-hairline)',
+                                color: 'var(--ink-secondary)',
+                              }}
+                            >
+                              {feat}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2 text-[0.8125rem] pt-1">
+                        <div>
+                          <span className="hig-caption block">Tenant / Occupant</span>
+                          <span className="font-medium text-[var(--ink-primary)]">
+                            {u.occupantDisplayName}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="hig-caption block">Arrears Balance</span>
+                          <span
+                            className="font-mono-nums font-semibold"
+                            style={{
+                              color:
+                                u.totalOwed > 0
+                                  ? 'var(--status-danger-ink)'
+                                  : 'var(--status-success-ink)',
+                            }}
+                          >
+                            {u.totalOwed > 0 ? formatNaira(u.totalOwed) : 'Settled (₦0)'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {u.nextRentDueDate && (
+                        <div className="hig-card-inset p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[0.75rem]">
+                            <span className="hig-caption">
+                              Next Rent Due:{' '}
+                              <strong className="font-mono-nums text-[var(--ink-primary)]">
+                                {formatDateShort(u.nextRentDueDate)}
+                              </strong>
+                            </span>
+                            <span
+                              className="px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold font-mono-nums"
+                              style={{ backgroundColor: dueColors.bg, color: dueColors.ink }}
+                            >
+                              {formatCountdown(u.daysUntilNextRent)}
+                            </span>
+                          </div>
+                          {u.nextRentPeriodLabel && (
+                            <div className="hig-caption truncate">
+                              {u.nextRentPeriodLabel}
+                              {u.nextRentRemainingAmount !== undefined
+                                ? ` · ${formatNaira(u.nextRentRemainingAmount)} remaining`
+                                : ''}
+                            </div>
+                          )}
+                          {(u.nextRentPaidAmount ?? 0) > 0 && (
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[0.6875rem] font-mono-nums">
+                                <span style={{ color: 'var(--status-success-ink)' }}>
+                                  {u.nextRentProgressPct}% pre-paid ({u.nextRentTrancheCount} tranche
+                                  {u.nextRentTrancheCount === 1 ? '' : 's'})
+                                </span>
+                                <span className="text-[var(--ink-tertiary)]">
+                                  {formatNaira(u.nextRentPaidAmount ?? 0)} /{' '}
+                                  {formatNaira(u.nextRentExpectedAmount ?? 0)}
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-tertiary)] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[#34C759]"
+                                  style={{ width: `${u.nextRentProgressPct ?? 0}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-hairline)]">
+                        <span className="hig-caption">Latest Receipt</span>
+                        <div className="flex items-center gap-2">
+                          {u.latestReceiptNumber && (
+                            <span className="font-mono-nums text-[0.75rem] text-[var(--ink-primary)]">
+                              #{u.latestReceiptNumber}
+                            </span>
+                          )}
+                          <StatusBadge
+                            label={u.latestReceiptStatus}
+                            tone={getReceiptTone(u.latestReceiptStatus)}
+                          />
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="hidden md:block overflow-x-auto">
@@ -587,124 +742,354 @@ export function ViewerDashboardView() {
                       <th className="py-3 px-4">Unit</th>
                       <th className="py-3 px-4">Apartment &amp; Features</th>
                       <th className="py-3 px-4">Occupant / Tenant</th>
+                      <th className="py-3 px-4">Next Rent Due</th>
                       <th className="py-3 px-4">Arrears Standing</th>
                       <th className="py-3 px-4">Receipt Issuance</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-hairline)] text-[0.875rem]">
-                    {filteredUnits.map((u) => (
-                      <tr key={u.unitId} className="hover:bg-[var(--bg-hover)] transition-colors">
-                        <td className="py-3.5 px-4 align-top">
-                          <div className="font-semibold text-[var(--ink-primary)]">{u.unitCode}</div>
-                          <div className="hig-caption">{u.unitName}</div>
-                          <div className="hig-caption opacity-80">{u.floorOrWing}</div>
-                        </td>
-                        <td className="py-3.5 px-4 align-top">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className="px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold"
-                              style={{
-                                backgroundColor:
-                                  u.apartmentCategory === 'Commercial'
-                                    ? 'var(--status-info-bg)'
-                                    : 'var(--status-neutral-bg)',
-                                color:
-                                  u.apartmentCategory === 'Commercial'
-                                    ? 'var(--status-info-ink)'
-                                    : 'var(--status-neutral-ink)',
-                              }}
-                            >
-                              {u.apartmentCategory}
-                            </span>
-                            <span className="font-medium text-[var(--ink-primary)]">
-                              {u.displayType}
-                            </span>
-                          </div>
-                          {u.features.length > 0 && (
-                            <div className="flex flex-wrap gap-1 mt-1.5">
-                              {u.features.slice(0, 4).map((feat) => (
-                                <span
-                                  key={feat}
-                                  className="px-2 py-0.5 rounded-md text-[0.6875rem] border"
-                                  style={{
-                                    backgroundColor: 'var(--bg-surface-secondary)',
-                                    borderColor: 'var(--border-hairline)',
-                                    color: 'var(--ink-secondary)',
-                                  }}
-                                >
-                                  {feat}
-                                </span>
-                              ))}
-                              {u.features.length > 4 && (
-                                <span className="hig-caption px-1">
-                                  +{u.features.length - 4} more
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 align-top">
-                          <div className="font-medium text-[var(--ink-primary)]">
-                            {u.occupantDisplayName}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            <StatusBadge
-                              label={u.occupancyStatus}
-                              tone={
-                                u.occupancyStatus === 'Occupied'
-                                  ? 'success'
-                                  : u.occupancyStatus === 'Vacant'
-                                  ? 'warning'
-                                  : 'neutral'
-                              }
-                            />
-                            {u.rentCycle && <span className="hig-caption">{u.rentCycle}</span>}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 align-top">
-                          {u.totalOwed > 0 ? (
-                            <div className="space-y-1">
-                              <div
-                                className="font-mono-nums font-semibold"
-                                style={{ color: 'var(--status-danger-ink)' }}
+                    {filteredUnits.map((u) => {
+                      const dueColors = getNextDueColors(u.nextRentUrgency);
+                      return (
+                        <tr key={u.unitId} className="hover:bg-[var(--bg-hover)] transition-colors">
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="font-semibold text-[var(--ink-primary)]">{u.unitCode}</div>
+                            <div className="hig-caption">{u.unitName}</div>
+                            <div className="hig-caption opacity-80">{u.floorOrWing}</div>
+                          </td>
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className="px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold"
+                                style={{
+                                  backgroundColor:
+                                    u.apartmentCategory === 'Commercial'
+                                      ? 'var(--status-info-bg)'
+                                      : 'var(--status-neutral-bg)',
+                                  color:
+                                    u.apartmentCategory === 'Commercial'
+                                      ? 'var(--status-info-ink)'
+                                      : 'var(--status-neutral-ink)',
+                                }}
                               >
-                                {formatNaira(u.totalOwed)}
-                              </div>
-                              <div className="hig-caption font-mono-nums">
-                                {u.rentOwed > 0 ? `Rent ${formatNaira(u.rentOwed)}` : 'Rent ₦0'}
-                                {u.securityLevyOwed > 0
-                                  ? ` · Levy ${formatNaira(u.securityLevyOwed)}`
-                                  : ''}
-                                {u.otherOwed > 0 ? ` · Other ${formatNaira(u.otherOwed)}` : ''}
-                              </div>
-                              <StatusBadge
-                                label={u.arrearsLabel}
-                                tone={u.arrearsLabel === 'Overdue' ? 'danger' : 'warning'}
-                              />
+                                {u.apartmentCategory}
+                              </span>
+                              <span className="font-medium text-[var(--ink-primary)]">
+                                {u.displayType}
+                              </span>
                             </div>
-                          ) : (
-                            <StatusBadge
-                              label={u.arrearsLabel}
-                              tone={u.arrearsLabel === 'Vacant' ? 'neutral' : 'success'}
-                            />
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 align-top">
-                          <div className="space-y-1">
-                            <StatusBadge
-                              label={u.latestReceiptStatus}
-                              tone={getReceiptTone(u.latestReceiptStatus)}
-                            />
-                            {u.latestReceiptNumber && (
-                              <div className="hig-caption font-mono-nums text-[var(--ink-primary)]">
-                                #{u.latestReceiptNumber}
-                                {u.latestReceiptDate ? ` · ${u.latestReceiptDate}` : ''}
+                            {u.features.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1.5">
+                                {u.features.slice(0, 4).map((feat) => (
+                                  <span
+                                    key={feat}
+                                    className="px-2 py-0.5 rounded-md text-[0.6875rem] border"
+                                    style={{
+                                      backgroundColor: 'var(--bg-surface-secondary)',
+                                      borderColor: 'var(--border-hairline)',
+                                      color: 'var(--ink-secondary)',
+                                    }}
+                                  >
+                                    {feat}
+                                  </span>
+                                ))}
+                                {u.features.length > 4 && (
+                                  <span className="hig-caption px-1">
+                                    +{u.features.length - 4} more
+                                  </span>
+                                )}
                               </div>
                             )}
+                          </td>
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="font-medium text-[var(--ink-primary)]">
+                              {u.occupantDisplayName}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              <StatusBadge
+                                label={u.occupancyStatus}
+                                tone={
+                                  u.occupancyStatus === 'Occupied'
+                                    ? 'success'
+                                    : u.occupancyStatus === 'Vacant'
+                                    ? 'warning'
+                                    : 'neutral'
+                                }
+                              />
+                              {u.rentCycle && <span className="hig-caption">{u.rentCycle}</span>}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 align-top min-w-[180px]">
+                            {u.nextRentDueDate ? (
+                              <div className="space-y-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono-nums font-semibold text-[var(--ink-primary)] whitespace-nowrap">
+                                    {formatDateShort(u.nextRentDueDate)}
+                                  </span>
+                                  <span
+                                    className="px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold font-mono-nums whitespace-nowrap"
+                                    style={{ backgroundColor: dueColors.bg, color: dueColors.ink }}
+                                  >
+                                    {formatCountdown(u.daysUntilNextRent)}
+                                  </span>
+                                </div>
+                                {u.nextRentPeriodLabel && (
+                                  <div className="hig-caption truncate">{u.nextRentPeriodLabel}</div>
+                                )}
+                                {(u.nextRentPaidAmount ?? 0) > 0 && (
+                                  <div className="space-y-1">
+                                    <div className="text-[0.6875rem] font-mono-nums" style={{ color: 'var(--status-success-ink)' }}>
+                                      {u.nextRentProgressPct}% paid · {u.nextRentTrancheCount} tranche
+                                      {u.nextRentTrancheCount === 1 ? '' : 's'}
+                                    </div>
+                                    <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-secondary)] overflow-hidden">
+                                      <div
+                                        className="h-full rounded-full bg-[#34C759]"
+                                        style={{ width: `${u.nextRentProgressPct ?? 0}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+                                {u.rentCycleStatuses.length > 0 && (
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {u.rentCycleStatuses.slice(-2).map((cyc) => (
+                                      <span
+                                        key={`${cyc.periodLabel}-${cyc.dueDate}`}
+                                        className="px-1.5 py-0.5 rounded text-[0.65rem] font-mono-nums border border-[var(--border-hairline)] bg-[var(--bg-surface-secondary)] text-[var(--ink-secondary)]"
+                                      >
+                                        {cyc.periodLabel}:{' '}
+                                        {cyc.status === 'Paid / Settled'
+                                          ? 'Settled'
+                                          : cyc.status === 'Partially Paid'
+                                          ? `${cyc.progressPct}%`
+                                          : 'Due'}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="hig-caption">—</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 align-top">
+                            {u.totalOwed > 0 ? (
+                              <div className="space-y-1">
+                                <div
+                                  className="font-mono-nums font-semibold"
+                                  style={{ color: 'var(--status-danger-ink)' }}
+                                >
+                                  {formatNaira(u.totalOwed)}
+                                </div>
+                                <div className="hig-caption font-mono-nums">
+                                  {u.rentOwed > 0 ? `Rent ${formatNaira(u.rentOwed)}` : 'Rent ₦0'}
+                                  {u.securityLevyOwed > 0
+                                    ? ` · Levy ${formatNaira(u.securityLevyOwed)}`
+                                    : ''}
+                                  {u.otherOwed > 0 ? ` · Other ${formatNaira(u.otherOwed)}` : ''}
+                                </div>
+                                <StatusBadge
+                                  label={u.arrearsLabel}
+                                  tone={u.arrearsLabel === 'Overdue' ? 'danger' : 'warning'}
+                                />
+                              </div>
+                            ) : (
+                              <StatusBadge
+                                label={u.arrearsLabel}
+                                tone={u.arrearsLabel === 'Vacant' ? 'neutral' : 'success'}
+                              />
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="space-y-1">
+                              <StatusBadge
+                                label={u.latestReceiptStatus}
+                                tone={getReceiptTone(u.latestReceiptStatus)}
+                              />
+                              {u.latestReceiptNumber && (
+                                <div className="hig-caption font-mono-nums text-[var(--ink-primary)]">
+                                  #{u.latestReceiptNumber}
+                                  {u.latestReceiptDate ? ` · ${u.latestReceiptDate}` : ''}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* SECTION 1B: NEXT RENTS DUE TIMELINE */}
+      {section === 'next-dues' && (
+        <div className="hig-card overflow-hidden" data-testid="viewer-next-dues-section">
+          {filteredUpcomingDues.length === 0 ? (
+            <div className="p-8 text-center text-[var(--ink-secondary)]">
+              No rent due dates match your current search or window filter.
+            </div>
+          ) : (
+            <>
+              <div className="md:hidden divide-y divide-[var(--border-hairline)]">
+                {filteredUpcomingDues.map((item) => {
+                  const dueColors = getNextDueColors(item.urgency);
+                  return (
+                    <div key={item.id} className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono-nums font-semibold text-[0.9375rem] text-[var(--ink-primary)]">
+                              {formatDateShort(item.dueDate)}
+                            </span>
+                            <span
+                              className="px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold font-mono-nums"
+                              style={{ backgroundColor: dueColors.bg, color: dueColors.ink }}
+                            >
+                              {formatCountdown(item.daysUntilDue)}
+                            </span>
                           </div>
-                        </td>
-                      </tr>
-                    ))}
+                          <div className="font-semibold text-[var(--ink-primary)] mt-1">
+                            {item.unitCode} · {item.tenantName}
+                          </div>
+                          <div className="hig-caption">
+                            {item.apartmentCategory} · {item.displayType} · {item.periodLabel}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="font-mono-nums font-semibold text-[var(--ink-primary)]">
+                            {formatNaira(item.amountRemaining)}
+                          </div>
+                          <div className="hig-caption">
+                            {item.amountPaid > 0 ? 'remaining' : item.source}
+                          </div>
+                        </div>
+                      </div>
+
+                      {item.amountPaid > 0 && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[0.72rem] font-mono-nums">
+                            <span style={{ color: 'var(--status-success-ink)' }}>
+                              Paid {formatNaira(item.amountPaid)} ({item.progressPct}%)
+                            </span>
+                            <span className="text-[var(--ink-tertiary)]">
+                              {item.trancheCount} tranche{item.trancheCount === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-secondary)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#34C759]"
+                              style={{ width: `${item.progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr
+                      className="border-b text-[0.75rem] font-semibold uppercase tracking-wider text-[var(--ink-tertiary)]"
+                      style={{
+                        borderColor: 'var(--border-hairline)',
+                        backgroundColor: 'var(--bg-surface-secondary)',
+                      }}
+                    >
+                      <th className="py-3 px-4">Due Date &amp; Countdown</th>
+                      <th className="py-3 px-4">Unit &amp; Type</th>
+                      <th className="py-3 px-4">Occupant / Tenant</th>
+                      <th className="py-3 px-4">Rent Cycle &amp; Settlement Progress</th>
+                      <th className="py-3 px-4 text-right">Rent Amount</th>
+                      <th className="py-3 px-4 text-right">Paid So Far</th>
+                      <th className="py-3 px-4 text-right">Remaining Due</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-hairline)] text-[0.875rem]">
+                    {filteredUpcomingDues.map((item) => {
+                      const dueColors = getNextDueColors(item.urgency);
+                      return (
+                        <tr key={item.id} className="hover:bg-[var(--bg-hover)] transition-colors">
+                          <td className="py-3.5 px-4 align-top whitespace-nowrap">
+                            <div className="font-mono-nums font-semibold text-[var(--ink-primary)]">
+                              {formatDateShort(item.dueDate)}
+                            </div>
+                            <span
+                              className="inline-block mt-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold font-mono-nums"
+                              style={{ backgroundColor: dueColors.bg, color: dueColors.ink }}
+                            >
+                              {formatCountdown(item.daysUntilDue)}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="font-semibold text-[var(--ink-primary)]">
+                              {item.unitCode} · {item.unitName}
+                            </div>
+                            <div className="hig-caption">
+                              {item.apartmentCategory} · {item.displayType}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 align-top font-medium text-[var(--ink-primary)]">
+                            {item.tenantName}
+                          </td>
+                          <td className="py-3.5 px-4 align-top min-w-[200px]">
+                            <div className="font-medium text-[var(--ink-primary)]">
+                              {item.periodLabel}
+                            </div>
+                            <div className="hig-caption">{item.source}</div>
+                            {item.amountPaid > 0 && (
+                              <div className="mt-1.5 space-y-1">
+                                <div className="flex items-center justify-between text-[0.6875rem] font-mono-nums">
+                                  <span style={{ color: 'var(--status-success-ink)' }}>
+                                    {item.progressPct}% pre-paid
+                                  </span>
+                                  <span className="text-[var(--ink-tertiary)]">
+                                    {item.trancheCount} tranche{item.trancheCount === 1 ? '' : 's'}
+                                  </span>
+                                </div>
+                                <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-secondary)] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-[#34C759]"
+                                    style={{ width: `${item.progressPct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 align-top text-right font-mono-nums text-[var(--ink-secondary)]">
+                            {formatNaira(item.expectedAmount)}
+                          </td>
+                          <td
+                            className="py-3.5 px-4 align-top text-right font-mono-nums"
+                            style={{
+                              color:
+                                item.amountPaid > 0
+                                  ? 'var(--status-success-ink)'
+                                  : 'var(--ink-tertiary)',
+                            }}
+                          >
+                            {formatNaira(item.amountPaid)}
+                          </td>
+                          <td
+                            className="py-3.5 px-4 align-top text-right font-mono-nums font-semibold"
+                            style={{
+                              color:
+                                item.urgency === 'Overdue'
+                                  ? 'var(--status-danger-ink)'
+                                  : 'var(--ink-primary)',
+                            }}
+                          >
+                            {formatNaira(item.amountRemaining)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

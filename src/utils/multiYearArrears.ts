@@ -1,6 +1,9 @@
+import { getUnitDisplayType, inferApartmentCategoryFromUnitType } from '../data/unitStructures';
 import type {
   Agreement,
+  ApartmentCategory,
   Payment,
+  RentCycle,
   Tenant,
   Unit,
   UnitType,
@@ -311,6 +314,180 @@ export function buildTenantPaymentStatusBreakdown(
     underReviewCount,
     inArrearsCount,
   };
+}
+
+export type NextRentDueUrgency = 'Overdue' | 'Due Soon' | 'Upcoming' | 'Scheduled';
+
+export interface NextRentDueItem {
+  id: string;
+  tenantId: string;
+  tenantName: string;
+  tenantAlias?: string;
+  unitId: string;
+  unitCode: string;
+  unitName: string;
+  apartmentCategory: ApartmentCategory;
+  displayType: string;
+  dueDate: string;
+  daysUntilDue: number;
+  periodLabel: string;
+  expectedAmount: number;
+  amountPaid: number;
+  amountRemaining: number;
+  progressPct: number;
+  trancheCount: number;
+  urgency: NextRentDueUrgency;
+  source: 'Open Obligation' | 'Partially Paid Cycle' | 'Projected Renewal';
+}
+
+export function advanceDateByCycle(isoDate: string, cycle: RentCycle): string {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return isoDate;
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const monthsToAdd =
+    cycle === 'Yearly' ? 12 : cycle === 'Bi-Annual' ? 6 : cycle === 'Quarterly' ? 3 : 1;
+
+  // Compute target year/month without overflowing e.g. Jan 31 -> Mar 3
+  const totalMonths = year * 12 + monthIdx + monthsToAdd;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = totalMonths % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(day, lastDayOfTargetMonth);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${targetYear}-${pad(targetMonth + 1)}-${pad(clampedDay)}`;
+}
+
+export function classifyNextRentUrgency(daysUntilDue: number): NextRentDueUrgency {
+  if (daysUntilDue < 0) return 'Overdue';
+  if (daysUntilDue <= 30) return 'Due Soon';
+  if (daysUntilDue <= 90) return 'Upcoming';
+  return 'Scheduled';
+}
+
+export function buildNextRentDueSchedule(
+  agreements: Agreement[],
+  computedObligations: ComputedObligation[],
+  units: Unit[],
+  tenants: Tenant[],
+  payments: Payment[],
+  referenceDate: string
+): NextRentDueItem[] {
+  const unitById = new Map(units.map((u) => [u.id, u]));
+  const tenantById = new Map(tenants.map((t) => [t.id, t]));
+  const confirmedPayments = payments.filter((p) => p.status === 'Confirmed');
+
+  // One representative agreement per occupied/active tenancy (prefer Active over Draft)
+  const agByUnitId = new Map<string, Agreement>();
+  for (const ag of agreements) {
+    if (ag.status !== 'Active' && ag.status !== 'Draft') continue;
+    const prev = agByUnitId.get(ag.unitId);
+    if (!prev || (prev.status === 'Draft' && ag.status === 'Active')) {
+      agByUnitId.set(ag.unitId, ag);
+    }
+  }
+
+  const items: NextRentDueItem[] = [];
+
+  for (const ag of agByUnitId.values()) {
+    const unit = unitById.get(ag.unitId);
+    const tenant = tenantById.get(ag.tenantId);
+    if (!unit || !tenant || tenant.archived) continue;
+
+    const unitCat = unit.apartmentCategory || inferApartmentCategoryFromUnitType(unit.type);
+    const displayType = getUnitDisplayType(unit);
+
+    const rentObligations = computedObligations
+      .filter(
+        (co) =>
+          co.obligation.chargeType === 'Rent' &&
+          co.obligation.tenantId === tenant.id &&
+          (co.obligation.agreementId === ag.id || co.obligation.unitId === unit.id)
+      )
+      .sort((a, b) => a.obligation.dueDate.localeCompare(b.obligation.dueDate));
+
+    const openRent = rentObligations.find((co) => co.amountOutstanding > 0);
+    if (openRent) {
+      const ob = openRent.obligation;
+      const daysUntilDue = diffDays(referenceDate, ob.dueDate);
+      const trancheCount = confirmedPayments.filter((p) =>
+        p.allocations.some((a) => a.obligationId === ob.id && a.amount > 0)
+      ).length;
+      const expected = ob.originalAmount;
+      const paid = openRent.amountAllocated;
+      const progressPct = expected > 0 ? Math.min(100, Math.round((paid / expected) * 100)) : 0;
+
+      items.push({
+        id: ob.id,
+        tenantId: tenant.id,
+        tenantName: formatTenantName(tenant),
+        tenantAlias: tenant.alias?.trim() || undefined,
+        unitId: unit.id,
+        unitCode: unit.code,
+        unitName: unit.name,
+        apartmentCategory: unitCat,
+        displayType,
+        dueDate: ob.dueDate,
+        daysUntilDue,
+        periodLabel: ob.rentalPeriodLabel,
+        expectedAmount: expected,
+        amountPaid: paid,
+        amountRemaining: openRent.amountOutstanding,
+        progressPct,
+        trancheCount,
+        urgency: classifyNextRentUrgency(daysUntilDue),
+        source: paid > 0 ? 'Partially Paid Cycle' : 'Open Obligation',
+      });
+      continue;
+    }
+
+    // All existing Rent obligations are settled (or none created yet):
+    // project the next upcoming renewal due date cleanly.
+    const latestSettledRent = rentObligations[rentObligations.length - 1];
+    let nextDue = ag.dueDate;
+
+    const latestSettledDue = latestSettledRent?.obligation.dueDate;
+    if (latestSettledDue && latestSettledDue >= nextDue) {
+      nextDue = advanceDateByCycle(latestSettledDue, ag.rentCycle);
+    }
+
+    // Ensure projected renewal date is strictly after referenceDate (or if endDate is ahead of dueDate)
+    if (diffDays(referenceDate, nextDue) < 0 && ag.endDate && diffDays(referenceDate, ag.endDate) >= 0) {
+      nextDue = ag.endDate;
+    }
+    let guard = 0;
+    while (diffDays(referenceDate, nextDue) < 0 && guard < 12) {
+      nextDue = advanceDateByCycle(nextDue, ag.rentCycle);
+      guard += 1;
+    }
+
+    const daysUntilDue = diffDays(referenceDate, nextDue);
+    const nextYear = nextDue.slice(0, 4);
+    items.push({
+      id: `next-ren-${ag.id}-${nextDue}`,
+      tenantId: tenant.id,
+      tenantName: formatTenantName(tenant),
+      tenantAlias: tenant.alias?.trim() || undefined,
+      unitId: unit.id,
+      unitCode: unit.code,
+      unitName: unit.name,
+      apartmentCategory: unitCat,
+      displayType,
+      dueDate: nextDue,
+      daysUntilDue,
+      periodLabel: `${nextYear} Renewal Rent`,
+      expectedAmount: ag.agreedRent,
+      amountPaid: 0,
+      amountRemaining: ag.agreedRent,
+      progressPct: 0,
+      trancheCount: 0,
+      urgency: classifyNextRentUrgency(daysUntilDue),
+      source: 'Projected Renewal',
+    });
+  }
+
+  return items.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 }
 
 export interface UpcomingDueDateItem {

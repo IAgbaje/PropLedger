@@ -138,6 +138,12 @@ test('buildViewerPortfolioSummary reports all units, rent vs levy arrears, issue
 
   assert.equal(summary.units[0].displayType, 'Mini Flat (Self-Contained with Balcony)');
   assert.deepEqual(summary.units[0].features, ['Balcony', 'Prepaid Meter']);
+  assert.equal(summary.units[0].nextRentDueDate, '2026-01-01');
+  assert.equal(summary.units[0].nextRentPaidAmount, 60000);
+  assert.equal(summary.units[0].nextRentRemainingAmount, 60000);
+  assert.equal(summary.units[0].nextRentProgressPct, 50);
+  assert.ok(summary.upcomingDues.length > 0);
+  assert.ok(summary.kpis.dueWithin30DaysCount >= 0);
   assert.equal(summary.arrears[0].rentOwed, 60000);
   assert.equal(summary.arrears[0].securityLevyOwed, 4000);
   assert.equal(summary.receipts.find((r) => r.isIssued)?.officialReceiptNumber, 'OR-2026-001');
@@ -147,7 +153,7 @@ test('buildViewerPortfolioSummary reports all units, rent vs levy arrears, issue
   assert.equal(serialized.includes('secret.tenant@example.com'), false);
   assert.equal(serialized.includes('Private note'), false);
 
-  for (const row of [...summary.units, ...summary.arrears, ...summary.receipts]) {
+  for (const row of [...summary.units, ...summary.arrears, ...summary.receipts, ...summary.upcomingDues]) {
     assert.equal('phone' in row, false);
     assert.equal('email' in row, false);
     assert.equal('notes' in row, false);

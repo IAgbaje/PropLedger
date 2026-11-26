@@ -18,11 +18,14 @@ import type {
   PaymentMethod,
 } from '../types/rental';
 import { sendEmailViaGmail, sendEmailViaSmtp } from '../utils/emailClient';
-import { formatDateShort, formatNaira, formatTenantName, parseCurrencyValue } from '../utils/format';
+import { formatDateShort, formatNaira, formatPaymentTimestamp, formatTenantName, parseCurrencyValue } from '../utils/format';
 import {
   deriveRentYearLabel,
   extractObligationCycleLabel,
   getObligationCategoryLabel,
+  getObligationTranches,
+  matchGuidedObligation,
+  obligationMatchesCategory,
 } from '../utils/paymentReconciliation';
 import {
   checkDuplicateBankReference,
@@ -62,6 +65,8 @@ export function RecordPaymentModal() {
     openRecordPaymentModal,
     setOpenRecordPaymentModal,
     preselectedTenantForPayment,
+    preselectedObligationIdForPayment,
+    setPreselectedObligationIdForPayment,
     recordPayment,
     addCustomPaymentCategory,
     updateNotificationRecord,
@@ -80,6 +85,7 @@ export function RecordPaymentModal() {
   const [categoryKey, setCategoryKey] = useState<CategoryKey>('rent');
   const [yearMode, setYearMode] = useState<string>(state.referenceDate.slice(0, 4) || '2026');
   const [customYear, setCustomYear] = useState<string>('');
+  const [selectedObligationId, setSelectedObligationId] = useState<string | null>(null);
 
   // Inline "+ Add New Category" builder
   const [showNewCategoryForm, setShowNewCategoryForm] = useState(false);
@@ -167,50 +173,58 @@ export function RecordPaymentModal() {
     return yearMode;
   }, [yearMode, customYear, state.referenceDate]);
 
-  // Match obligation(s) for (Tenant/Agreement + Category + Year) in Guided Mode
+  // All obligations for this tenant matching the chosen category (so user can 1-click any cycle)
+  const categoryObligations = useMemo(() => {
+    return computedObligations
+      .filter(
+        (co) =>
+          co.obligation.tenantId === tenantId &&
+          (!agreementId || co.obligation.agreementId === agreementId) &&
+          obligationMatchesCategory(co.obligation, categoryKey, selectedCustomCategory)
+      )
+      .slice()
+      .sort((a, b) => a.obligation.dueDate.localeCompare(b.obligation.dueDate));
+  }, [computedObligations, tenantId, agreementId, categoryKey, selectedCustomCategory]);
+
+  // Match obligation(s) for (Tenant/Agreement + Category + Year/Selected) in Guided Mode
   const matchingObligation: ComputedObligation | undefined = useMemo(() => {
-    const candidates = computedObligations.filter((co) => {
-      if (co.obligation.tenantId !== tenantId) return false;
-      if (agreementId && co.obligation.agreementId !== agreementId) return false;
-      const coYear = extractObligationCycleLabel(
-        co.obligation.rentalPeriodLabel,
-        co.obligation.dueDate
-      );
-      if (coYear.toLowerCase() !== effectiveYear.toLowerCase()) return false;
-
-      if (categoryKey === 'rent') {
-        return co.obligation.chargeType === 'Rent';
-      }
-      if (categoryKey === 'levy') {
-        return co.obligation.chargeType === 'Security Levy';
-      }
-      if (selectedCustomCategory) {
-        return (
-          co.obligation.chargeType === 'Other Charge' &&
-          (co.obligation.categoryId === selectedCustomCategory.id ||
-            co.obligation.categoryLabel?.trim().toLowerCase() ===
-              selectedCustomCategory.label.trim().toLowerCase())
-        );
-      }
-      return false;
+    return matchGuidedObligation(computedObligations, {
+      tenantId,
+      agreementId,
+      categoryKey,
+      customCategory: selectedCustomCategory,
+      effectiveYear,
+      selectedObligationId,
     });
-
-    // Prefer an unpaid obligation if multiple exist for same year/category
-    return candidates.find((c) => c.amountOutstanding > 0) || candidates[0];
   }, [
     computedObligations,
     tenantId,
     agreementId,
-    effectiveYear,
     categoryKey,
     selectedCustomCategory,
+    effectiveYear,
+    selectedObligationId,
   ]);
+
+  const matchingTranches = useMemo(() => {
+    if (!matchingObligation) return [];
+    return getObligationTranches(
+      matchingObligation.obligation.id,
+      state.payments,
+      state.obligations
+    );
+  }, [matchingObligation, state.payments, state.obligations]);
 
   // Initialize modal cleanly only when opened
   useEffect(() => {
     if (!openRecordPaymentModal) return;
 
+    const preselectedOb = preselectedObligationIdForPayment
+      ? computedObligations.find((c) => c.obligation.id === preselectedObligationIdForPayment)
+      : undefined;
+
     const defaultTenantId =
+      preselectedOb?.obligation.tenantId ||
       preselectedTenantForPayment ||
       activeTenants.find((t) =>
         computedObligations.some((c) => c.obligation.tenantId === t.id && c.amountOutstanding > 0)
@@ -219,12 +233,17 @@ export function RecordPaymentModal() {
       '';
 
     const tenantAgs = state.agreements.filter((a) => a.tenantId === defaultTenantId);
-    const defaultAg = tenantAgs.find((a) => a.status === 'Active') || tenantAgs[0];
+    const defaultAg =
+      (preselectedOb
+        ? tenantAgs.find((a) => a.id === preselectedOb.obligation.agreementId)
+        : undefined) ||
+      tenantAgs.find((a) => a.status === 'Active') ||
+      tenantAgs[0];
     const tenantOpen = computedObligations
       .filter((c) => c.obligation.tenantId === defaultTenantId && c.amountOutstanding > 0)
       .sort((a, b) => a.obligation.dueDate.localeCompare(b.obligation.dueDate));
 
-    const firstOpen = tenantOpen[0];
+    const firstOpen = preselectedOb || tenantOpen[0];
     let initCat: CategoryKey = 'rent';
     let initYear = state.referenceDate.slice(0, 4) || '2026';
 
@@ -241,21 +260,17 @@ export function RecordPaymentModal() {
       } else {
         initCat = 'rent';
       }
-      const yr = extractObligationCycleLabel(
+      initYear = extractObligationCycleLabel(
         firstOpen.obligation.rentalPeriodLabel,
         firstOpen.obligation.dueDate
       );
-      if (RENT_YEAR_PRESETS.includes(yr)) {
-        initYear = yr;
-      } else {
-        initYear = yr;
-      }
     }
 
     setTenantId(defaultTenantId);
     setAgreementId(defaultAg?.id || '');
     setAllocationMode('guided');
     setCategoryKey(initCat);
+    setSelectedObligationId(preselectedOb ? preselectedOb.obligation.id : firstOpen ? firstOpen.obligation.id : null);
     if (RENT_YEAR_PRESETS.includes(initYear)) {
       setYearMode(initYear);
       setCustomYear('');
@@ -263,7 +278,7 @@ export function RecordPaymentModal() {
       setYearMode('custom');
       setCustomYear(initYear);
     }
-    setAmountStr(firstOpen ? String(firstOpen.amountOutstanding) : '');
+    setAmountStr(firstOpen && firstOpen.amountOutstanding > 0 ? String(firstOpen.amountOutstanding) : '');
     setAmountTouched(false);
     setDateReceived(state.referenceDate);
     setTimeReceived('');
@@ -286,7 +301,7 @@ export function RecordPaymentModal() {
     setSessionSaved([]);
     // Only reset when modal opens
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openRecordPaymentModal, preselectedTenantForPayment]);
+  }, [openRecordPaymentModal, preselectedTenantForPayment, preselectedObligationIdForPayment]);
 
   // Keep agreementId valid if tenant changes
   useEffect(() => {
@@ -356,6 +371,8 @@ export function RecordPaymentModal() {
     const ags = state.agreements.filter((a) => a.tenantId === nextTenantId);
     const preferredAg = ags.find((a) => a.status === 'Active') || ags[0];
     setAgreementId(preferredAg?.id || '');
+    setSelectedObligationId(null);
+    setAmountTouched(false);
     setInlineExpectedTouched(false);
     setAllocMap({});
     setErrorMsg('');
@@ -363,12 +380,34 @@ export function RecordPaymentModal() {
 
   const handleSelectCategory = (nextKey: CategoryKey) => {
     setCategoryKey(nextKey);
+    setSelectedObligationId(null);
+    setAmountTouched(false);
     setInlineExpectedTouched(false);
     setErrorMsg('');
   };
 
   const handleSelectYear = (nextMode: string) => {
     setYearMode(nextMode);
+    setSelectedObligationId(null);
+    setAmountTouched(false);
+    setInlineExpectedTouched(false);
+    setErrorMsg('');
+  };
+
+  const handleSelectExistingObligation = (co: ComputedObligation) => {
+    const cycleLabel = extractObligationCycleLabel(
+      co.obligation.rentalPeriodLabel,
+      co.obligation.dueDate
+    );
+    setSelectedObligationId(co.obligation.id);
+    if (RENT_YEAR_PRESETS.includes(cycleLabel)) {
+      setYearMode(cycleLabel);
+      setCustomYear('');
+    } else {
+      setYearMode('custom');
+      setCustomYear(cycleLabel);
+    }
+    setAmountTouched(false);
     setInlineExpectedTouched(false);
     setErrorMsg('');
   };
@@ -456,7 +495,12 @@ export function RecordPaymentModal() {
   const autoDerivedYear = deriveRentYearLabel(splitAllocations, state.obligations, dateReceived);
   const resolvedRentYear =
     allocationMode === 'guided'
-      ? effectiveYear
+      ? matchingObligation
+        ? extractObligationCycleLabel(
+            matchingObligation.obligation.rentalPeriodLabel,
+            matchingObligation.obligation.dueDate
+          )
+        : effectiveYear
       : autoDerivedYear !== 'Unapplied'
       ? autoDerivedYear
       : effectiveYear;
@@ -645,6 +689,7 @@ export function RecordPaymentModal() {
       setAllocMap({});
       setErrorMsg('');
     } else {
+      setPreselectedObligationIdForPayment(null);
       setOpenRecordPaymentModal(false);
     }
   };
@@ -686,7 +731,10 @@ export function RecordPaymentModal() {
           </div>
           <button
             type="button"
-            onClick={() => setOpenRecordPaymentModal(false)}
+            onClick={() => {
+              setPreselectedObligationIdForPayment(null);
+              setOpenRecordPaymentModal(false);
+            }}
             className="hig-touch-icon shrink-0"
             aria-label="Close record payment modal"
           >
@@ -713,7 +761,10 @@ export function RecordPaymentModal() {
                 </span>
                 <button
                   type="button"
-                  onClick={() => setOpenRecordPaymentModal(false)}
+                  onClick={() => {
+                    setPreselectedObligationIdForPayment(null);
+                    setOpenRecordPaymentModal(false);
+                  }}
                   className="text-[0.75rem] underline font-medium"
                 >
                   Done &amp; Close
@@ -1055,11 +1106,59 @@ export function RecordPaymentModal() {
                       />
                     )}
                   </div>
+                  {categoryObligations.length > 0 && (
+                    <div className="pt-1 space-y-1.5">
+                      <span className="block text-[0.75rem] text-[var(--ink-secondary)]">
+                        Existing {activeCategoryLabel} cycles for this tenant (click to apply payment toward the exact same year):
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {categoryObligations.map((co) => {
+                          const isSelected = matchingObligation?.obligation.id === co.obligation.id;
+                          const orig = co.obligation.originalAmount;
+                          const pct =
+                            orig > 0
+                              ? Math.min(100, Math.round((co.amountAllocated / orig) * 100))
+                              : 0;
+                          return (
+                            <button
+                              key={co.obligation.id}
+                              type="button"
+                              onClick={() => handleSelectExistingObligation(co)}
+                              className="text-left px-2.5 py-1.5 rounded-xl border text-[0.75rem] transition-colors"
+                              style={
+                                isSelected
+                                  ? {
+                                      backgroundColor: 'var(--accent-soft)',
+                                      borderColor: 'var(--accent)',
+                                      color: 'var(--ink-primary)',
+                                    }
+                                  : {
+                                      backgroundColor: 'var(--bg-surface)',
+                                      borderColor: 'var(--border-hairline)',
+                                      color: 'var(--ink-secondary)',
+                                    }
+                              }
+                            >
+                              <span className="font-semibold text-[var(--ink-primary)] block">
+                                {co.obligation.rentalPeriodLabel}
+                              </span>
+                              <span className="font-mono-nums text-[0.6875rem] block">
+                                Due {formatDateShort(co.obligation.dueDate)} ·{' '}
+                                {co.amountOutstanding <= 0
+                                  ? 'Settled (100%)'
+                                  : `${pct}% paid · ${formatNaira(co.amountOutstanding)} left`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Live Matched Obligation or Unbilled Setup */}
                 {matchingObligation ? (
-                  <div className="hig-card p-3.5 space-y-2.5">
+                  <div className="hig-card p-3.5 space-y-3" data-testid="matched-obligation-card">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="hig-subhead font-semibold text-[var(--ink-primary)]">
@@ -1075,18 +1174,71 @@ export function RecordPaymentModal() {
                         )}
                       </div>
                       {matchingObligation.amountOutstanding > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAmountStr(String(matchingObligation.amountOutstanding));
-                            setAmountTouched(true);
-                          }}
-                          className="min-h-[34px] px-2.5 rounded-lg text-[12px] font-semibold bg-[var(--bg-surface-secondary)] text-[var(--accent-ink)] hover:bg-[var(--bg-surface-tertiary)]"
-                        >
-                          Fill Remaining ({formatNaira(matchingObligation.amountOutstanding)})
-                        </button>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const half = Math.round((matchingObligation.amountOutstanding / 2) * 100) / 100;
+                              setAmountStr(String(half));
+                              setAmountTouched(true);
+                            }}
+                            className="min-h-[34px] px-2.5 rounded-lg text-[12px] font-semibold bg-[var(--bg-surface-secondary)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-tertiary)]"
+                          >
+                            Half ({formatNaira(Math.round((matchingObligation.amountOutstanding / 2) * 100) / 100)})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAmountStr(String(matchingObligation.amountOutstanding));
+                              setAmountTouched(true);
+                            }}
+                            className="min-h-[34px] px-2.5 rounded-lg text-[12px] font-semibold bg-[var(--bg-surface-secondary)] text-[var(--accent-ink)] hover:bg-[var(--bg-surface-tertiary)]"
+                          >
+                            Fill Remaining ({formatNaira(matchingObligation.amountOutstanding)})
+                          </button>
+                        </div>
                       )}
                     </div>
+
+                    <div className="text-[0.75rem] text-[var(--ink-secondary)] font-mono-nums">
+                      Cycle Due Date: <strong className="text-[var(--ink-primary)]">{formatDateShort(matchingObligation.obligation.dueDate)}</strong>
+                      {matchingTranches.length > 0 && (
+                        <span>
+                          {' '}· {matchingTranches.length} tranche{matchingTranches.length === 1 ? '' : 's'} already recorded
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Visual Settlement Progress Bar (Previously Paid + This Tranche) */}
+                    {matchingObligation.obligation.originalAmount > 0 && (() => {
+                      const total = matchingObligation.obligation.originalAmount;
+                      const prevPct = Math.min(100, Math.round((matchingObligation.amountAllocated / total) * 100));
+                      const newPct = Math.min(100 - prevPct, Math.round((guidedAllocatedAmount / total) * 100));
+                      return (
+                        <div className="space-y-1">
+                          <div className="h-2 w-full rounded-full bg-[var(--bg-surface-secondary)] overflow-hidden flex">
+                            {prevPct > 0 && (
+                              <div
+                                className="h-full bg-[#34C759]"
+                                style={{ width: `${prevPct}%` }}
+                                title={`Previously paid: ${prevPct}%`}
+                              />
+                            )}
+                            {newPct > 0 && (
+                              <div
+                                className="h-full bg-[var(--accent)] opacity-75"
+                                style={{ width: `${newPct}%` }}
+                                title={`This payment adds: ${newPct}%`}
+                              />
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between text-[0.6875rem] font-mono-nums text-[var(--ink-tertiary)]">
+                            <span>{prevPct}% previously settled</span>
+                            <span>{Math.min(100, prevPct + newPct)}% after this tranche</span>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="grid grid-cols-3 gap-2 text-[0.8125rem] tabular-nums">
                       <div>
@@ -1120,6 +1272,38 @@ export function RecordPaymentModal() {
                       </div>
                     </div>
 
+                    {/* Prior Partial Payment Tranches Applied to This Obligation */}
+                    {matchingTranches.length > 0 && (
+                      <div
+                        className="pt-2.5 border-t space-y-1.5"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                        data-testid="modal-prior-tranches"
+                      >
+                        <span className="block text-[0.72rem] font-semibold uppercase tracking-[0.04em] text-[var(--ink-secondary)]">
+                          Payments Already Recorded for {matchingObligation.obligation.rentalPeriodLabel} ({matchingTranches.length})
+                        </span>
+                        <div className="space-y-1">
+                          {matchingTranches.map((tr) => (
+                            <div
+                              key={tr.paymentId}
+                              className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface-secondary)] text-[0.75rem] font-mono-nums"
+                            >
+                              <span className="text-[var(--ink-primary)]">
+                                <strong>Tranche {tr.trancheNumber}</strong> · {formatPaymentTimestamp(tr.dateReceived, tr.timeReceived)} · {tr.method}
+                                {tr.bankReference ? ` (${tr.bankReference})` : ''}
+                              </span>
+                              <span
+                                className="font-semibold"
+                                style={{ color: 'var(--status-success-ink)' }}
+                              >
+                                {formatNaira(tr.allocatedAmount)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {matchingObligation.amountOutstanding <= 0 ? (
                       <p
                         className="hig-caption pt-1 border-t"
@@ -1142,12 +1326,14 @@ export function RecordPaymentModal() {
                         }}
                       >
                         {guidedObligationRemainingAfter === 0
-                          ? `After saving: Paid / Settled (${formatNaira(guidedAllocatedAmount)} applied${
+                          ? `After saving (Tranche ${matchingTranches.length + 1}): Paid / Settled (${formatNaira(
+                              guidedAllocatedAmount
+                            )} applied${
                               guidedUnappliedAmount > 0
                                 ? ` + ${formatNaira(guidedUnappliedAmount)} unapplied credit`
                                 : ''
                             }).`
-                          : `After saving: Partially Paid — ${formatNaira(
+                          : `After saving (Tranche ${matchingTranches.length + 1}): Partially Paid — ${formatNaira(
                               guidedObligationRemainingAfter
                             )} will remain on ${matchingObligation.obligation.rentalPeriodLabel}.`}
                       </p>
@@ -1539,7 +1725,10 @@ export function RecordPaymentModal() {
           >
             <button
               type="button"
-              onClick={() => setOpenRecordPaymentModal(false)}
+              onClick={() => {
+                setPreselectedObligationIdForPayment(null);
+                setOpenRecordPaymentModal(false);
+              }}
               className="hig-btn-secondary"
             >
               {sessionSaved.length > 0 ? 'Done' : 'Cancel'}

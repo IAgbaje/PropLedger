@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SEED_STATE } from '../data/seedData';
+import type { Payment, RentalObligation } from '../types/rental';
 import { formatPaymentTimestamp } from './format';
 import {
   applyCreateCycleObligation,
   applyPaymentEdit,
   deriveRentYearLabel,
+  doesObligationMatchCycle,
   getEffectivePaymentRentYear,
   getObligationCategoryLabel,
   getObligationReconciliationPool,
+  getObligationTranches,
+  getTenantObligationYearSummaries,
+  matchGuidedObligation,
   normalizeTimeReceived,
 } from './paymentReconciliation';
+import { computeObligation } from './rentalEngine';
 
 let seq = 0;
 const testIdGen = (prefix: string) => `${prefix}-test-${++seq}`;
@@ -286,5 +292,117 @@ test('applyCreateCycleObligation supports levy-only and custom category obligati
   assert.equal(customOb.chargeType, 'Other Charge');
   assert.equal(customOb.commissionEligible, true);
   assert.equal(getObligationCategoryLabel(customOb), 'Generator Diesel Levy');
+});
+
+test('doesObligationMatchCycle and matchGuidedObligation match 2027 preset against 2026/2027 or Aug-2027 cycles', () => {
+  const obSpan: RentalObligation = {
+    id: 'ob-span-27',
+    agreementId: 'ag-1',
+    tenantId: 't-1',
+    unitId: 'u-1',
+    chargeType: 'Rent',
+    rentalPeriodLabel: '2026/2027 Annual Rent',
+    originalAmount: 500000,
+    dueDate: '2027-08-31',
+    underReview: false,
+    createdAt: '2026-09-01T00:00:00Z',
+  };
+
+  assert.equal(doesObligationMatchCycle(obSpan, '2027'), true);
+  assert.equal(doesObligationMatchCycle(obSpan, '2026/2027'), true);
+  assert.equal(doesObligationMatchCycle(obSpan, '2026'), false);
+
+  const computed = [computeObligation(obSpan, [], '2026-11-18', 7)];
+  const matchedViaPreset = matchGuidedObligation(computed, {
+    tenantId: 't-1',
+    agreementId: 'ag-1',
+    categoryKey: 'rent',
+    effectiveYear: '2027',
+  });
+  assert.equal(matchedViaPreset?.obligation.id, 'ob-span-27');
+});
+
+test('multi-tranche partial payments paid in Sep 2026 and Jan 2027 accumulate cleanly onto Aug 2027 rent year', () => {
+  const obAug2027: RentalObligation = {
+    id: 'ob-aug-2027',
+    agreementId: 'ag-1',
+    tenantId: 't-1',
+    unitId: 'u-1',
+    chargeType: 'Rent',
+    rentalPeriodLabel: '2026/2027 Annual Rent',
+    originalAmount: 500000,
+    dueDate: '2027-08-31',
+    underReview: false,
+    createdAt: '2026-09-01T00:00:00Z',
+  };
+
+  const tranche1: Payment = {
+    id: 'pay-t1',
+    systemRef: 'PAY-2026-0901',
+    tenantId: 't-1',
+    agreementId: 'ag-1',
+    unitId: 'u-1',
+    amount: 250000,
+    dateReceived: '2026-09-15',
+    timeReceived: '10:15',
+    dateRecorded: '2026-09-15T10:15:00Z',
+    method: 'Bank Transfer',
+    bankReference: 'GTB-SEP-2026',
+    status: 'Confirmed',
+    allocations: [{ obligationId: 'ob-aug-2027', amount: 250000 }],
+    unappliedAmount: 0,
+    rentYearCovered: '2026/2027',
+    notes: 'First half tranche for Aug 2027 rent',
+    recordedBy: 'Ibraheem Agbaje',
+  };
+
+  // After Tranche 1 only: 50% settled, Not Yet Due / Upcoming
+  const afterT1 = [computeObligation(obAug2027, [tranche1], '2026-11-18', 7)];
+  assert.equal(afterT1[0].amountAllocated, 250000);
+  assert.equal(afterT1[0].amountOutstanding, 250000);
+  assert.equal(afterT1[0].settlementPosition, 'Partially Paid');
+  assert.equal(afterT1[0].dueDatePosition, 'Upcoming');
+
+  const summariesT1 = getTenantObligationYearSummaries('t-1', afterT1, [tranche1]);
+  assert.equal(summariesT1.length, 1);
+  assert.equal(summariesT1[0].progressPct, 50);
+  assert.equal(summariesT1[0].tranches.length, 1);
+  assert.equal(summariesT1[0].tranches[0].dateReceived, '2026-09-15');
+  assert.equal(summariesT1[0].tranches[0].trancheNumber, 1);
+
+  // After Tranche 2 (Jan 2027 balance): 100% settled with both tranche dates intact
+  const tranche2: Payment = {
+    id: 'pay-t2',
+    systemRef: 'PAY-2027-0110',
+    tenantId: 't-1',
+    agreementId: 'ag-1',
+    unitId: 'u-1',
+    amount: 250000,
+    dateReceived: '2027-01-10',
+    timeReceived: '14:22',
+    dateRecorded: '2027-01-10T14:22:00Z',
+    method: 'POS',
+    bankReference: 'POS-JAN-2027',
+    status: 'Confirmed',
+    allocations: [{ obligationId: 'ob-aug-2027', amount: 250000 }],
+    unappliedAmount: 0,
+    rentYearCovered: '2026/2027',
+    notes: 'Balance tranche for Aug 2027 rent',
+    recordedBy: 'Ibraheem Agbaje',
+  };
+
+  const afterT2 = [computeObligation(obAug2027, [tranche2, tranche1], '2027-02-01', 7)];
+  assert.equal(afterT2[0].amountAllocated, 500000);
+  assert.equal(afterT2[0].amountOutstanding, 0);
+  assert.equal(afterT2[0].settlementPosition, 'Paid / Settled');
+
+  const tranches = getObligationTranches('ob-aug-2027', [tranche2, tranche1], [obAug2027]);
+  assert.equal(tranches.length, 2);
+  assert.equal(tranches[0].dateReceived, '2026-09-15');
+  assert.equal(tranches[0].trancheNumber, 1);
+  assert.equal(tranches[0].totalTranches, 2);
+  assert.equal(tranches[1].dateReceived, '2027-01-10');
+  assert.equal(tranches[1].trancheNumber, 2);
+  assert.equal(tranches[1].allocatedAmount, 250000);
 });
 

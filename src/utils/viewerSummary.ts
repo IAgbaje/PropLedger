@@ -8,7 +8,25 @@ import type {
   UnitOccupancyStatus,
 } from '../types/rental';
 import { formatTenantName } from './format';
+import {
+  buildNextRentDueSchedule,
+  type NextRentDueItem,
+  type NextRentDueUrgency,
+} from './multiYearArrears';
+import { getObligationTranches } from './paymentReconciliation';
 import type { ComputedObligation } from './rentalEngine';
+
+export interface ViewerRentCycleStatus {
+  periodLabel: string;
+  dueDate: string;
+  expectedAmount: number;
+  amountPaid: number;
+  amountOutstanding: number;
+  progressPct: number;
+  trancheCount: number;
+  trancheDates: string[];
+  status: 'Paid / Settled' | 'Partially Paid' | 'Unpaid';
+}
 
 export interface ViewerUnitRow {
   unitId: string;
@@ -36,6 +54,17 @@ export interface ViewerUnitRow {
   latestReceiptNumber?: string;
   latestReceiptDate?: string;
   latestPaymentDate?: string;
+  nextRentDueDate?: string;
+  daysUntilNextRent?: number;
+  nextRentPeriodLabel?: string;
+  nextRentExpectedAmount?: number;
+  nextRentPaidAmount?: number;
+  nextRentRemainingAmount?: number;
+  nextRentProgressPct?: number;
+  nextRentTrancheCount?: number;
+  nextRentUrgency?: NextRentDueUrgency;
+  nextRentSource?: NextRentDueItem['source'];
+  rentCycleStatuses: ViewerRentCycleStatus[];
 }
 
 export interface ViewerArrearsRow {
@@ -93,10 +122,17 @@ export interface ViewerPortfolioSummary {
     issuedReceiptsCount: number;
     pendingReceiptsCount: number;
     overdueReceiptsCount: number;
+    dueWithin30DaysCount: number;
+    dueWithin90DaysCount: number;
+    overdueRentCyclesCount: number;
+    nextUpcomingDueDate?: string;
+    nextUpcomingUnitCode?: string;
+    nextUpcomingDays?: number;
   };
   units: ViewerUnitRow[];
   arrears: ViewerArrearsRow[];
   receipts: ViewerReceiptRow[];
+  upcomingDues: NextRentDueItem[];
 }
 
 export function normalizeViewerEmail(raw: string): string {
@@ -139,6 +175,16 @@ export function buildViewerPortfolioSummary(
   const tenantById = new Map(state.tenants.map((t) => [t.id, t]));
   const unitById = new Map(state.units.map((u) => [u.id, u]));
 
+  const upcomingDues = buildNextRentDueSchedule(
+    state.agreements,
+    computedObligations,
+    state.units,
+    state.tenants,
+    state.payments,
+    state.referenceDate
+  );
+  const nextDueByUnitId = new Map(upcomingDues.map((d) => [d.unitId, d]));
+
   const nonCancelledReceipts = effectiveReceipts
     .filter((r) => r.status !== 'Cancelled')
     .sort((a, b) => (b.datePaid || b.createdAt).localeCompare(a.datePaid || a.createdAt));
@@ -163,6 +209,32 @@ export function buildViewerPortfolioSummary(
       }
       return co.amountOutstanding > 0;
     });
+
+    const unitRentCycles = computedObligations
+      .filter((co) => {
+        if (co.obligation.unitId !== unit.id || co.obligation.chargeType !== 'Rent') return false;
+        if (occupant) return co.obligation.tenantId === occupant.id;
+        return true;
+      })
+      .slice()
+      .sort((a, b) => a.obligation.dueDate.localeCompare(b.obligation.dueDate))
+      .map((co): ViewerRentCycleStatus => {
+        const tranches = getObligationTranches(co.obligation.id, state.payments, state.obligations);
+        const expected = co.obligation.originalAmount;
+        const progressPct =
+          expected > 0 ? Math.min(100, Math.round((co.amountAllocated / expected) * 100)) : 0;
+        return {
+          periodLabel: co.obligation.rentalPeriodLabel,
+          dueDate: co.obligation.dueDate,
+          expectedAmount: expected,
+          amountPaid: co.amountAllocated,
+          amountOutstanding: co.amountOutstanding,
+          progressPct,
+          trancheCount: tranches.length,
+          trancheDates: tranches.map((t) => t.dateReceived),
+          status: co.settlementPosition,
+        };
+      });
 
     let rentOwed = 0;
     let securityLevyOwed = 0;
@@ -205,6 +277,8 @@ export function buildViewerPortfolioSummary(
       ? 'Under Maintenance'
       : 'Vacant Unit';
 
+    const nextDue = nextDueByUnitId.get(unit.id);
+
     return {
       unitId: unit.id,
       unitCode: unit.code,
@@ -234,6 +308,17 @@ export function buildViewerPortfolioSummary(
       latestReceiptNumber: latestReceipt?.officialReceiptNumber || undefined,
       latestReceiptDate: latestReceipt?.issuedDate || undefined,
       latestPaymentDate: latestReceipt?.datePaid || undefined,
+      nextRentDueDate: nextDue?.dueDate,
+      daysUntilNextRent: nextDue?.daysUntilDue,
+      nextRentPeriodLabel: nextDue?.periodLabel,
+      nextRentExpectedAmount: nextDue?.expectedAmount,
+      nextRentPaidAmount: nextDue?.amountPaid,
+      nextRentRemainingAmount: nextDue?.amountRemaining,
+      nextRentProgressPct: nextDue?.progressPct,
+      nextRentTrancheCount: nextDue?.trancheCount,
+      nextRentUrgency: nextDue?.urgency,
+      nextRentSource: nextDue?.source,
+      rentCycleStatuses: unitRentCycles,
     };
   });
 
@@ -328,6 +413,15 @@ export function buildViewerPortfolioSummary(
   const overdueReceiptsCount = receipts.filter((r) => r.status === 'Overdue').length;
   const pendingReceiptsCount = receipts.filter((r) => !r.isIssued).length;
 
+  const dueWithin30DaysCount = upcomingDues.filter(
+    (d) => d.daysUntilDue >= 0 && d.daysUntilDue <= 30
+  ).length;
+  const dueWithin90DaysCount = upcomingDues.filter(
+    (d) => d.daysUntilDue >= 0 && d.daysUntilDue <= 90
+  ).length;
+  const overdueRentCyclesCount = upcomingDues.filter((d) => d.daysUntilDue < 0).length;
+  const earliestUpcoming = upcomingDues.find((d) => d.daysUntilDue >= 0);
+
   return {
     kpis: {
       totalUnits: state.units.length,
@@ -344,9 +438,16 @@ export function buildViewerPortfolioSummary(
       issuedReceiptsCount,
       pendingReceiptsCount,
       overdueReceiptsCount,
+      dueWithin30DaysCount,
+      dueWithin90DaysCount,
+      overdueRentCyclesCount,
+      nextUpcomingDueDate: earliestUpcoming?.dueDate,
+      nextUpcomingUnitCode: earliestUpcoming?.unitCode,
+      nextUpcomingDays: earliestUpcoming?.daysUntilDue,
     },
     units,
     arrears,
     receipts,
+    upcomingDues,
   };
 }

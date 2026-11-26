@@ -81,6 +81,7 @@ import {
   applyCreateCycleObligation,
   applyPaymentEdit,
   deriveRentYearLabel,
+  doesObligationMatchCycle,
   normalizeTimeReceived,
   syncTouchedObligationsSettlement,
   type CreateCycleObligationPayload,
@@ -214,6 +215,8 @@ interface RentalContextValue {
   setOpenRecordPaymentModal: (open: boolean) => void;
   preselectedTenantForPayment: string | null;
   setPreselectedTenantForPayment: (tenantId: string | null) => void;
+  preselectedObligationIdForPayment: string | null;
+  setPreselectedObligationIdForPayment: (obligationId: string | null) => void;
   editingPaymentId: string | null;
   setEditingPaymentId: (paymentId: string | null) => void;
   // Composer modal helpers
@@ -499,6 +502,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   const [selectedTenantIdForDrawer, setSelectedTenantIdForDrawer] = useState<string | null>(null);
   const [openRecordPaymentModal, setOpenRecordPaymentModal] = useState(false);
   const [preselectedTenantForPayment, setPreselectedTenantForPayment] = useState<string | null>(null);
+  const [preselectedObligationIdForPayment, setPreselectedObligationIdForPayment] = useState<string | null>(null);
   const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
@@ -1427,12 +1431,18 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Expected obligation amount must be greater than ₦0.' };
       }
 
-      const existingMatch = baseObligations.find(
-        (o) =>
-          o.agreementId === agreement.id &&
-          o.chargeType === inline.chargeType &&
-          o.rentalPeriodLabel.trim().toLowerCase() === labelTrim.toLowerCase()
-      );
+      const existingMatch = baseObligations.find((o) => {
+        if (o.agreementId !== agreement.id || o.chargeType !== inline.chargeType) return false;
+        if (o.rentalPeriodLabel.trim().toLowerCase() === labelTrim.toLowerCase()) return true;
+        if (inline.chargeType === 'Other Charge') {
+          const sameCategory =
+            (inline.categoryId && o.categoryId === inline.categoryId) ||
+            (inline.categoryLabel &&
+              o.categoryLabel?.trim().toLowerCase() === inline.categoryLabel.trim().toLowerCase());
+          if (!sameCategory) return false;
+        }
+        return Boolean(inline.cycleYear && doesObligationMatchCycle(o, inline.cycleYear));
+      });
 
       let targetOb: RentalObligation;
       if (existingMatch) {
@@ -3261,6 +3271,8 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
         setOpenRecordPaymentModal,
         preselectedTenantForPayment,
         setPreselectedTenantForPayment,
+        preselectedObligationIdForPayment,
+        setPreselectedObligationIdForPayment,
         editingPaymentId,
         setEditingPaymentId,
         composerOpen,

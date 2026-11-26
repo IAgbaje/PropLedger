@@ -2,17 +2,23 @@ import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Pencil, RotateCcw } from 'lucide-react';
 import { useRentalStore } from '../context/RentalStore';
 import { exportFilteredCsv } from '../utils/csvExport';
-import { formatNaira, formatPaymentTimestamp, formatTenantName } from '../utils/format';
-import { getEffectivePaymentRentYear, getObligationCategoryLabel } from '../utils/paymentReconciliation';
+import { formatDateShort, formatNaira, formatPaymentTimestamp, formatTenantName } from '../utils/format';
+import {
+  getEffectivePaymentRentYear,
+  getObligationCategoryLabel,
+  getObligationTranches,
+} from '../utils/paymentReconciliation';
 import { StatusBadge } from './StatusBadge';
 import { ExportCsvButton, SearchInput } from './TableToolbarControls';
 
 export function PaymentsView() {
   const {
     state,
+    computedObligations,
     effectiveReceipts,
     setOpenRecordPaymentModal,
     setPreselectedTenantForPayment,
+    setPreselectedObligationIdForPayment,
     setSelectedTenantIdForDrawer,
     setEditingPaymentId,
     reversePayment,
@@ -153,6 +159,7 @@ export function PaymentsView() {
           type="button"
           onClick={() => {
             setPreselectedTenantForPayment(null);
+            setPreselectedObligationIdForPayment(null);
             setOpenRecordPaymentModal(true);
           }}
           className="hig-btn-primary whitespace-nowrap shrink-0"
@@ -258,16 +265,35 @@ export function PaymentsView() {
                   </span>
                 </div>
 
-                <div className="hig-caption space-y-0.5">
+                <div className="hig-caption space-y-1">
                   {p.allocations.length === 0 ? (
                     <span style={{ color: 'var(--status-warning-ink)' }}>Unapplied credit</span>
                   ) : (
                     p.allocations.map((a) => {
-                      const ob = state.obligations.find((o) => o.id === a.obligationId);
+                      const co = computedObligations.find((o) => o.obligation.id === a.obligationId);
+                      const ob = co?.obligation || state.obligations.find((o) => o.id === a.obligationId);
+                      const tranches = ob
+                        ? getObligationTranches(ob.id, state.payments, state.obligations)
+                        : [];
+                      const tr = tranches.find((t) => t.paymentId === p.id);
+                      const pct =
+                        co && co.obligation.originalAmount > 0
+                          ? Math.min(100, Math.round((co.amountAllocated / co.obligation.originalAmount) * 100))
+                          : 0;
                       return (
                         <div key={a.obligationId} className="tabular-nums">
-                          {ob ? `${getObligationCategoryLabel(ob)} · ${ob.rentalPeriodLabel}` : 'Obligation'}:{' '}
-                          {formatNaira(a.amount)}
+                          <span>
+                            {ob ? `${getObligationCategoryLabel(ob)} · ${ob.rentalPeriodLabel}` : 'Obligation'}:{' '}
+                            {formatNaira(a.amount)}
+                          </span>
+                          {co && (
+                            <span className="block text-[0.72rem] text-[var(--ink-tertiary)]">
+                              {tr && tr.totalTranches > 1
+                                ? `Tranche ${tr.trancheNumber} of ${tr.totalTranches} · `
+                                : ''}
+                              {co.settlementPosition} ({pct}%) · Due {formatDateShort(co.obligation.dueDate)}
+                            </span>
+                          )}
                         </div>
                       );
                     })
@@ -394,11 +420,30 @@ export function PaymentsView() {
                           <span style={{ color: 'var(--status-warning-ink)' }}>Unapplied credit</span>
                         ) : (
                           p.allocations.map((a) => {
-                            const ob = state.obligations.find((o) => o.id === a.obligationId);
+                            const co = computedObligations.find((o) => o.obligation.id === a.obligationId);
+                            const ob = co?.obligation || state.obligations.find((o) => o.id === a.obligationId);
+                            const tranches = ob
+                              ? getObligationTranches(ob.id, state.payments, state.obligations)
+                              : [];
+                            const tr = tranches.find((t) => t.paymentId === p.id);
+                            const pct =
+                              co && co.obligation.originalAmount > 0
+                                ? Math.min(100, Math.round((co.amountAllocated / co.obligation.originalAmount) * 100))
+                                : 0;
                             return (
-                              <div key={a.obligationId} className="tabular-nums">
-                                {ob ? `${getObligationCategoryLabel(ob)} · ${ob.rentalPeriodLabel}` : 'Obligation'}:{' '}
-                                {formatNaira(a.amount)}
+                              <div key={a.obligationId} className="tabular-nums space-y-0.5">
+                                <div>
+                                  {ob ? `${getObligationCategoryLabel(ob)} · ${ob.rentalPeriodLabel}` : 'Obligation'}:{' '}
+                                  {formatNaira(a.amount)}
+                                </div>
+                                {co && (
+                                  <div className="text-[11px] text-[var(--ink-tertiary)]">
+                                    {tr && tr.totalTranches > 1
+                                      ? `Tranche ${tr.trancheNumber}/${tr.totalTranches} · `
+                                      : ''}
+                                    {co.settlementPosition} ({pct}%) · Due {formatDateShort(co.obligation.dueDate)}
+                                  </div>
+                                )}
                               </div>
                             );
                           })

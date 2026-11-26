@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
-import { AlertTriangle, BellOff, BellRing, Calendar, FileText, Pencil, Plus, RefreshCw, Send, Trash2, X } from 'lucide-react';
+import { AlertTriangle, BellOff, BellRing, Calendar, CalendarClock, FileText, Pencil, Plus, RefreshCw, Send, Trash2, X } from 'lucide-react';
 import { useRentalStore } from '../context/RentalStore';
 import type { BehaviourIndicator, RentCycle } from '../types/rental';
 import { getUnitDisplayType, inferApartmentCategoryFromUnitType } from '../data/unitStructures';
 import { formatDateShort, formatNaira, formatPaymentTimestamp, formatTenantName, getTenantLegalName, parseCurrencyValue } from '../utils/format';
-import { analyzeTenantArrears } from '../utils/multiYearArrears';
-import { getEffectivePaymentRentYear, getObligationCategoryLabel } from '../utils/paymentReconciliation';
+import { analyzeTenantArrears, buildNextRentDueSchedule } from '../utils/multiYearArrears';
+import {
+  getEffectivePaymentRentYear,
+  getObligationCategoryLabel,
+  getTenantObligationYearSummaries,
+} from '../utils/paymentReconciliation';
 import { AddCycleObligationInline } from './AddCycleObligationInline';
 import { CurrencyInput } from './CurrencyInput';
 import { DeleteTenantConfirmModal, EditTenantModal } from './PortfolioEditModals';
@@ -20,6 +24,7 @@ export function TenantInspectorDrawer() {
     selectedTenantIdForDrawer,
     setSelectedTenantIdForDrawer,
     setPreselectedTenantForPayment,
+    setPreselectedObligationIdForPayment,
     setOpenRecordPaymentModal,
     setEditingPaymentId,
     openComposerFor,
@@ -65,6 +70,19 @@ export function TenantInspectorDrawer() {
   const arrearsProfile = analyzeTenantArrears(tenant.id, computedObligations);
   const totalOutstanding = arrearsProfile.totalOutstanding;
   const tenantPayments = state.payments.filter((p) => p.tenantId === tenant.id);
+  const yearSummaries = getTenantObligationYearSummaries(
+    tenant.id,
+    computedObligations,
+    state.payments
+  );
+  const tenantNextDue = buildNextRentDueSchedule(
+    state.agreements,
+    computedObligations,
+    state.units,
+    state.tenants,
+    state.payments,
+    state.referenceDate
+  ).find((d) => d.tenantId === tenant.id);
   const tenantCommitments = evaluatedCommitments.filter(
     (c) => c.commitment.tenantId === tenant.id
   );
@@ -271,6 +289,79 @@ export function TenantInspectorDrawer() {
                   {tenant.historicalLateCycles}
                 </span>
               </p>
+
+              {tenantNextDue && (
+                <div
+                  className="mt-3 p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2.5"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor:
+                      tenantNextDue.urgency === 'Overdue'
+                        ? 'color-mix(in srgb, var(--status-danger-ink) 30%, transparent)'
+                        : tenantNextDue.urgency === 'Due Soon'
+                        ? 'color-mix(in srgb, var(--status-warning-ink) 35%, transparent)'
+                        : 'var(--border-hairline)',
+                  }}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <CalendarClock
+                      className="w-4 h-4 shrink-0 mt-0.5"
+                      style={{
+                        color:
+                          tenantNextDue.urgency === 'Overdue'
+                            ? 'var(--status-danger-ink)'
+                            : tenantNextDue.urgency === 'Due Soon'
+                            ? 'var(--status-warning-ink)'
+                            : 'var(--accent-ink)',
+                      }}
+                    />
+                    <div className="min-w-0">
+                      <span className="text-[0.8125rem] font-semibold text-[var(--ink-primary)] block">
+                        Next Rent Due: {formatDateShort(tenantNextDue.dueDate)} ·{' '}
+                        <span
+                          className="font-mono-nums"
+                          style={{
+                            color:
+                              tenantNextDue.urgency === 'Overdue'
+                                ? 'var(--status-danger-ink)'
+                                : tenantNextDue.urgency === 'Due Soon'
+                                ? 'var(--status-warning-ink)'
+                                : 'var(--accent-ink)',
+                          }}
+                        >
+                          {tenantNextDue.daysUntilDue < 0
+                            ? `${Math.abs(tenantNextDue.daysUntilDue)}d overdue`
+                            : tenantNextDue.daysUntilDue === 0
+                            ? 'Due today'
+                            : `in ${tenantNextDue.daysUntilDue}d`}
+                        </span>
+                      </span>
+                      <span className="hig-caption font-mono-nums block">
+                        {tenantNextDue.periodLabel} ·{' '}
+                        {tenantNextDue.amountPaid > 0
+                          ? `${formatNaira(tenantNextDue.amountPaid)} of ${formatNaira(
+                              tenantNextDue.expectedAmount
+                            )} paid (${tenantNextDue.progressPct}%) · ${formatNaira(
+                              tenantNextDue.amountRemaining
+                            )} left`
+                          : `${formatNaira(tenantNextDue.expectedAmount)} (${tenantNextDue.source})`}
+                      </span>
+                    </div>
+                  </div>
+                  <StatusBadge
+                    label={tenantNextDue.urgency}
+                    tone={
+                      tenantNextDue.urgency === 'Overdue'
+                        ? 'danger'
+                        : tenantNextDue.urgency === 'Due Soon'
+                        ? 'warning'
+                        : tenantNextDue.urgency === 'Upcoming'
+                        ? 'ink'
+                        : 'neutral'
+                    }
+                  />
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -292,6 +383,7 @@ export function TenantInspectorDrawer() {
               <button
                 type="button"
                 onClick={() => {
+                  setPreselectedObligationIdForPayment(null);
                   setPreselectedTenantForPayment(tenant.id);
                   setOpenRecordPaymentModal(true);
                 }}
@@ -631,51 +723,135 @@ export function TenantInspectorDrawer() {
               </div>
             )}
             <div className="hig-card divide-y divide-[var(--border-subtle)] overflow-hidden">
-              {tenantObligations.map((co) => (
-                <div key={co.obligation.id} className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="hig-subhead font-semibold text-[var(--ink-primary)]">
-                        {co.obligation.rentalPeriodLabel}
-                      </span>
-                      <StatusBadge label={getObligationCategoryLabel(co.obligation)} tone="neutral" />
-                      <StatusBadge label={co.settlementPosition} />
-                      {co.settlementPosition !== 'Paid / Settled' && (
-                        <StatusBadge label={co.dueDatePosition} />
-                      )}
+              {tenantObligations.map((co) => {
+                const summary = yearSummaries.find((s) => s.obligationId === co.obligation.id);
+                const tranches = summary?.tranches ?? [];
+                const progressPct = summary?.progressPct ?? 0;
+
+                return (
+                  <div key={co.obligation.id} className="p-3.5 sm:p-4 space-y-2.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="hig-subhead font-semibold text-[var(--ink-primary)]">
+                            {co.obligation.rentalPeriodLabel}
+                          </span>
+                          <StatusBadge label={getObligationCategoryLabel(co.obligation)} tone="neutral" />
+                          <StatusBadge label={co.settlementPosition} />
+                          {co.settlementPosition !== 'Paid / Settled' && (
+                            <StatusBadge label={co.dueDatePosition} />
+                          )}
+                        </div>
+                        <p className="hig-footnote mt-1 tabular-nums">
+                          Due {formatDateShort(co.obligation.dueDate)} · Paid {formatNaira(co.amountAllocated)} of {formatNaira(co.obligation.originalAmount)} ({progressPct}%)
+                          {co.daysPastDue > 0 && ` · ${co.daysPastDue}d past due`}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 flex-wrap">
+                        <div className="text-left sm:text-right mr-1">
+                          <span className="text-[14px] font-semibold font-mono-nums text-[var(--ink-primary)]">
+                            {formatNaira(co.amountOutstanding)}
+                          </span>
+                          <span className="block hig-caption">Balance</span>
+                        </div>
+                        {co.amountOutstanding > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreselectedTenantForPayment(tenant.id);
+                                setPreselectedObligationIdForPayment(co.obligation.id);
+                                setOpenRecordPaymentModal(true);
+                              }}
+                              className="hig-btn-primary !min-h-[36px] !px-3 text-[12px]"
+                            >
+                              {tranches.length > 0 ? 'Add Tranche' : 'Pay Cycle'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                toggleObligationReview(
+                                  co.obligation.id,
+                                  !co.obligation.underReview,
+                                  co.obligation.underReview
+                                    ? 'Cleared dispute/review'
+                                    : 'Flagged under review by Property Manager'
+                                )
+                              }
+                              className="hig-btn-secondary !min-h-[36px] px-3 text-[12px]"
+                            >
+                              {co.obligation.underReview ? 'Clear Review' : 'Flag Review'}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <p className="hig-footnote mt-1 tabular-nums">
-                      Due {formatDateShort(co.obligation.dueDate)} · Paid {formatNaira(co.amountAllocated)} of {formatNaira(co.obligation.originalAmount)}
-                      {co.daysPastDue > 0 && ` · ${co.daysPastDue}d past due`}
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                    <div className="text-left sm:text-right">
-                      <span className="text-[14px] font-semibold font-mono-nums text-[var(--ink-primary)]">
-                        {formatNaira(co.amountOutstanding)}
-                      </span>
-                      <span className="block hig-caption">Balance</span>
-                    </div>
-                    {co.amountOutstanding > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          toggleObligationReview(
-                            co.obligation.id,
-                            !co.obligation.underReview,
-                            co.obligation.underReview
-                              ? 'Cleared dispute/review'
-                              : 'Flagged under review by Property Manager'
-                          )
-                        }
-                        className="hig-btn-secondary px-3 text-[12px]"
-                      >
-                        {co.obligation.underReview ? 'Clear Review' : 'Flag Review'}
-                      </button>
+
+                    {/* Visual settlement progress bar */}
+                    {co.obligation.originalAmount > 0 && (
+                      <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-secondary)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{
+                            width: `${progressPct}%`,
+                            backgroundColor:
+                              progressPct >= 100
+                                ? '#34C759'
+                                : progressPct > 0
+                                ? '#FF9500'
+                                : 'transparent',
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {/* Nested Partial Payment Tranches Breakdown */}
+                    {tranches.length > 0 && (
+                      <div className="rounded-xl bg-[var(--bg-surface-secondary)] p-2.5 space-y-1.5">
+                        <span className="block text-[0.72rem] font-semibold uppercase tracking-[0.04em] text-[var(--ink-secondary)]">
+                          Payment Tranches Applied ({tranches.length})
+                        </span>
+                        <div className="divide-y divide-[var(--border-hairline)]">
+                          {tranches.map((tr) => (
+                            <div
+                              key={tr.paymentId}
+                              className="py-1.5 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-[0.78125rem]"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-medium text-[var(--ink-primary)] font-mono-nums">
+                                  Tranche {tr.trancheNumber}/{tr.totalTranches} · {formatPaymentTimestamp(tr.dateReceived, tr.timeReceived)}
+                                </span>
+                                <span className="hig-caption block truncate">
+                                  {tr.systemRef} · {tr.method}
+                                  {tr.bankReference ? ` · Ref: ${tr.bankReference}` : ''}
+                                  {tr.notes ? ` · ${tr.notes}` : ''}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span
+                                  className="font-mono-nums font-semibold"
+                                  style={{ color: 'var(--status-success-ink)' }}
+                                >
+                                  {formatNaira(tr.allocatedAmount)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingPaymentId(tr.paymentId)}
+                                  aria-label={`Edit tranche ${tr.systemRef}`}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-[var(--bg-surface)] text-[var(--ink-primary)] border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)]"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  <span>Edit</span>
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

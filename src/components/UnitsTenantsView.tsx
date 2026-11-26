@@ -10,7 +10,11 @@ import {
 } from '../data/unitStructures';
 import { exportFilteredCsv } from '../utils/csvExport';
 import { formatDateShort, formatNaira, formatTenantName, getTenantLegalName, parseCurrencyValue } from '../utils/format';
-import { buildAllTenantArrearsMap } from '../utils/multiYearArrears';
+import {
+  buildAllTenantArrearsMap,
+  buildNextRentDueSchedule,
+  type NextRentDueItem,
+} from '../utils/multiYearArrears';
 import {
   filterAgreementsByQuery,
   filterTenantsByQuery,
@@ -97,6 +101,31 @@ export function UnitsTenantsView() {
     () => buildAllTenantArrearsMap(state.tenants, computedObligations),
     [state.tenants, computedObligations]
   );
+
+  const nextDueLookup = useMemo(() => {
+    const schedule = buildNextRentDueSchedule(
+      state.agreements,
+      computedObligations,
+      state.units,
+      state.tenants,
+      state.payments,
+      state.referenceDate
+    );
+    const byTenant = new Map<string, NextRentDueItem>();
+    const byUnit = new Map<string, NextRentDueItem>();
+    for (const item of schedule) {
+      if (!byTenant.has(item.tenantId)) byTenant.set(item.tenantId, item);
+      if (!byUnit.has(item.unitId)) byUnit.set(item.unitId, item);
+    }
+    return { byTenant, byUnit };
+  }, [
+    state.agreements,
+    computedObligations,
+    state.units,
+    state.tenants,
+    state.payments,
+    state.referenceDate,
+  ]);
 
   const handleCreateUnit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -498,6 +527,7 @@ export function UnitsTenantsView() {
                 const prof = arrearsMap[t.id];
                 const outstanding = prof?.totalOutstanding ?? 0;
                 const behaviour = tenantBehaviours[t.id] || 'Current';
+                const nextDue = nextDueLookup.byTenant.get(t.id);
 
                 return (
                   <div key={t.id} className="hig-card p-4 space-y-3">
@@ -544,6 +574,55 @@ export function UnitsTenantsView() {
                         </span>
                       </div>
                     </div>
+
+                    {nextDue && (
+                      <div className="hig-card-inset px-3 py-2 flex items-center justify-between gap-2 text-[0.75rem]">
+                        <div className="min-w-0">
+                          <span className="hig-caption block">Next Rent Due</span>
+                          <span className="font-mono-nums font-semibold text-[var(--ink-primary)]">
+                            {formatDateShort(nextDue.dueDate)}
+                          </span>{' '}
+                          <span className="text-[var(--ink-tertiary)]">· {nextDue.periodLabel}</span>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span
+                            className="px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold font-mono-nums inline-block"
+                            style={{
+                              backgroundColor:
+                                nextDue.urgency === 'Overdue'
+                                  ? 'var(--status-danger-bg)'
+                                  : nextDue.urgency === 'Due Soon'
+                                  ? 'var(--status-warning-bg)'
+                                  : nextDue.urgency === 'Upcoming'
+                                  ? 'var(--status-info-bg)'
+                                  : 'var(--status-neutral-bg)',
+                              color:
+                                nextDue.urgency === 'Overdue'
+                                  ? 'var(--status-danger-ink)'
+                                  : nextDue.urgency === 'Due Soon'
+                                  ? 'var(--status-warning-ink)'
+                                  : nextDue.urgency === 'Upcoming'
+                                  ? 'var(--status-info-ink)'
+                                  : 'var(--status-neutral-ink)',
+                            }}
+                          >
+                            {nextDue.daysUntilDue < 0
+                              ? `${Math.abs(nextDue.daysUntilDue)}d overdue`
+                              : nextDue.daysUntilDue === 0
+                              ? 'Due today'
+                              : `in ${nextDue.daysUntilDue}d`}
+                          </span>
+                          {nextDue.amountPaid > 0 && (
+                            <span
+                              className="block text-[0.6875rem] font-mono-nums mt-0.5 font-medium"
+                              style={{ color: 'var(--status-success-ink)' }}
+                            >
+                              {nextDue.progressPct}% pre-paid
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <StatusBadge label={behaviour} />
@@ -610,6 +689,7 @@ export function UnitsTenantsView() {
                   >
                     <th className="py-3 pl-4 pr-2">Tenant &amp; Arrears Flags</th>
                     <th className="py-3 px-2.5">Active Unit</th>
+                    <th className="py-3 px-2.5">Next Rent Due</th>
                     <th className="py-3 px-2.5">Contact</th>
                     <th className="py-3 px-2.5 max-w-[115px] whitespace-normal leading-snug">Behaviour</th>
                     <th className="py-3 px-2.5 text-right">Rent</th>
@@ -623,7 +703,7 @@ export function UnitsTenantsView() {
                 >
                   {filteredTenants.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center hig-footnote">
+                      <td colSpan={8} className="py-10 text-center hig-footnote">
                         No tenants match the current filter.{' '}
                         <button
                           type="button"
@@ -648,6 +728,7 @@ export function UnitsTenantsView() {
                       const prof = arrearsMap[t.id];
                       const outstanding = prof?.totalOutstanding ?? 0;
                       const behaviour = tenantBehaviours[t.id] || 'Current';
+                      const nextDue = nextDueLookup.byTenant.get(t.id);
 
                       return (
                         <tr
@@ -716,6 +797,58 @@ export function UnitsTenantsView() {
                               </div>
                             ) : (
                               <span className="hig-caption">No active lease</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-2.5 max-w-[165px]">
+                            {nextDue ? (
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono-nums font-semibold text-[var(--ink-primary)] whitespace-nowrap">
+                                    {formatDateShort(nextDue.dueDate)}
+                                  </span>
+                                  <span
+                                    className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-semibold font-mono-nums whitespace-nowrap"
+                                    style={{
+                                      backgroundColor:
+                                        nextDue.urgency === 'Overdue'
+                                          ? 'var(--status-danger-bg)'
+                                          : nextDue.urgency === 'Due Soon'
+                                          ? 'var(--status-warning-bg)'
+                                          : nextDue.urgency === 'Upcoming'
+                                          ? 'var(--status-info-bg)'
+                                          : 'var(--status-neutral-bg)',
+                                      color:
+                                        nextDue.urgency === 'Overdue'
+                                          ? 'var(--status-danger-ink)'
+                                          : nextDue.urgency === 'Due Soon'
+                                          ? 'var(--status-warning-ink)'
+                                          : nextDue.urgency === 'Upcoming'
+                                          ? 'var(--status-info-ink)'
+                                          : 'var(--status-neutral-ink)',
+                                    }}
+                                  >
+                                    {nextDue.daysUntilDue < 0
+                                      ? `${Math.abs(nextDue.daysUntilDue)}d overdue`
+                                      : nextDue.daysUntilDue === 0
+                                      ? 'Today'
+                                      : `in ${nextDue.daysUntilDue}d`}
+                                  </span>
+                                </div>
+                                <span className="hig-caption block truncate" title={nextDue.periodLabel}>
+                                  {nextDue.periodLabel}
+                                </span>
+                                {nextDue.amountPaid > 0 && (
+                                  <span
+                                    className="text-[0.6875rem] font-mono-nums font-medium block"
+                                    style={{ color: 'var(--status-success-ink)' }}
+                                  >
+                                    {nextDue.progressPct}% paid ({nextDue.trancheCount} tranche
+                                    {nextDue.trancheCount === 1 ? '' : 's'})
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="hig-caption">—</span>
                             )}
                           </td>
                           <td className="py-3.5 px-2.5 text-[var(--ink-secondary)] max-w-[155px]">
@@ -819,6 +952,7 @@ export function UnitsTenantsView() {
                 const tenant = activeAg
                   ? state.tenants.find((t) => t.id === activeAg.tenantId)
                   : undefined;
+                const nextDue = nextDueLookup.byUnit.get(u.id);
                 return (
                   <div key={u.id} className="hig-card p-4 space-y-3">
                     <div className="flex items-start justify-between gap-2">
@@ -875,6 +1009,40 @@ export function UnitsTenantsView() {
                         <option value="Under Maintenance">Under Maintenance</option>
                       </select>
                     </div>
+                    {nextDue && (
+                      <div className="hig-card-inset px-3 py-2 flex items-center justify-between gap-2 text-[0.75rem]">
+                        <span className="hig-caption">
+                          Next Due:{' '}
+                          <strong className="font-mono-nums text-[var(--ink-primary)]">
+                            {formatDateShort(nextDue.dueDate)}
+                          </strong>
+                        </span>
+                        <span
+                          className="px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold font-mono-nums"
+                          style={{
+                            backgroundColor:
+                              nextDue.urgency === 'Overdue'
+                                ? 'var(--status-danger-bg)'
+                                : nextDue.urgency === 'Due Soon'
+                                ? 'var(--status-warning-bg)'
+                                : 'var(--status-neutral-bg)',
+                            color:
+                              nextDue.urgency === 'Overdue'
+                                ? 'var(--status-danger-ink)'
+                                : nextDue.urgency === 'Due Soon'
+                                ? 'var(--status-warning-ink)'
+                                : 'var(--status-neutral-ink)',
+                          }}
+                        >
+                          {nextDue.daysUntilDue < 0
+                            ? `${Math.abs(nextDue.daysUntilDue)}d overdue`
+                            : nextDue.daysUntilDue === 0
+                            ? 'Due today'
+                            : `in ${nextDue.daysUntilDue}d`}
+                          {nextDue.amountPaid > 0 ? ` · ${nextDue.progressPct}% paid` : ''}
+                        </span>
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
@@ -914,6 +1082,7 @@ export function UnitsTenantsView() {
                     <th className="py-3 px-3">Apartment Type &amp; Features</th>
                     <th className="py-3 px-3">Location / Wing</th>
                     <th className="py-3 px-3">Current Occupant</th>
+                    <th className="py-3 px-3">Next Rent Due</th>
                     <th className="py-3 px-3">Occupancy Status</th>
                     <th className="py-3 pl-3 pr-4 text-right">Actions</th>
                   </tr>
@@ -924,7 +1093,7 @@ export function UnitsTenantsView() {
                 >
                   {filteredUnits.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center hig-footnote">
+                      <td colSpan={7} className="py-10 text-center hig-footnote">
                         No units match "{search.trim()}".{' '}
                         <button
                           type="button"
@@ -944,6 +1113,7 @@ export function UnitsTenantsView() {
                         ? state.tenants.find((t) => t.id === activeAg.tenantId)
                         : undefined;
                       const cat = u.apartmentCategory || inferApartmentCategoryFromUnitType(u.type);
+                      const nextDue = nextDueLookup.byUnit.get(u.id);
                       return (
                         <tr key={u.id} className="hover:bg-[var(--bg-hover)] transition-colors">
                           <td className="py-3.5 pl-4 pr-3">
@@ -1005,6 +1175,52 @@ export function UnitsTenantsView() {
                               </button>
                             ) : (
                               <span className="hig-caption">Unoccupied</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-3">
+                            {nextDue ? (
+                              <div className="space-y-0.5">
+                                <span className="font-mono-nums font-medium text-[var(--ink-primary)] block whitespace-nowrap">
+                                  {formatDateShort(nextDue.dueDate)}
+                                </span>
+                                <span
+                                  className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-semibold font-mono-nums inline-block whitespace-nowrap"
+                                  style={{
+                                    backgroundColor:
+                                      nextDue.urgency === 'Overdue'
+                                        ? 'var(--status-danger-bg)'
+                                        : nextDue.urgency === 'Due Soon'
+                                        ? 'var(--status-warning-bg)'
+                                        : nextDue.urgency === 'Upcoming'
+                                        ? 'var(--status-info-bg)'
+                                        : 'var(--status-neutral-bg)',
+                                    color:
+                                      nextDue.urgency === 'Overdue'
+                                        ? 'var(--status-danger-ink)'
+                                        : nextDue.urgency === 'Due Soon'
+                                        ? 'var(--status-warning-ink)'
+                                        : nextDue.urgency === 'Upcoming'
+                                        ? 'var(--status-info-ink)'
+                                        : 'var(--status-neutral-ink)',
+                                  }}
+                                >
+                                  {nextDue.daysUntilDue < 0
+                                    ? `${Math.abs(nextDue.daysUntilDue)}d overdue`
+                                    : nextDue.daysUntilDue === 0
+                                    ? 'Today'
+                                    : `in ${nextDue.daysUntilDue}d`}
+                                </span>
+                                {nextDue.amountPaid > 0 && (
+                                  <span
+                                    className="block text-[0.6875rem] font-mono-nums font-medium"
+                                    style={{ color: 'var(--status-success-ink)' }}
+                                  >
+                                    {nextDue.progressPct}% pre-paid
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="hig-caption">—</span>
                             )}
                           </td>
                           <td className="py-3.5 px-3">

@@ -16,9 +16,10 @@ import { formatDateShort, formatNaira, formatTenantName } from '../utils/format'
 import {
   buildAllTenantArrearsMap,
   buildMonthlyCollectionsSeries,
+  buildNextRentDueSchedule,
   buildPropertyTypeContribution,
   buildTenantPaymentStatusBreakdown,
-  buildUpcomingDueDates,
+  type NextRentDueUrgency,
 } from '../utils/multiYearArrears';
 import { getObligationCategoryLabel } from '../utils/paymentReconciliation';
 import { StatusBadge } from './StatusBadge';
@@ -92,6 +93,7 @@ export function DashboardView() {
     setSelectedTenantIdForDrawer,
     setOpenRecordPaymentModal,
     setPreselectedTenantForPayment,
+    setPreselectedObligationIdForPayment,
     openComposerFor,
     openCalendarSyncFor,
   } = useRentalStore();
@@ -99,6 +101,8 @@ export function DashboardView() {
   const [selectedFilter, setSelectedFilter] = useState<DashboardFilter>('All');
   const [selectedBucket, setSelectedBucket] = useState<AgeingBucket | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [dueUrgencyFilter, setDueUrgencyFilter] = useState<'All' | NextRentDueUrgency>('All');
+  const [showAllUpcomingDues, setShowAllUpcomingDues] = useState(false);
 
   const arrearsMap = useMemo(
     () => buildAllTenantArrearsMap(state.tenants, computedObligations),
@@ -120,17 +124,44 @@ export function DashboardView() {
     [state.tenants, computedObligations, arrearsMap]
   );
 
-  const upcomingDueDates = useMemo(
+  const nextRentDueSchedule = useMemo(
     () =>
-      buildUpcomingDueDates(
+      buildNextRentDueSchedule(
         state.agreements,
         computedObligations,
         state.units,
         state.tenants,
+        state.payments,
         state.referenceDate
       ),
-    [state.agreements, computedObligations, state.units, state.tenants, state.referenceDate]
+    [
+      state.agreements,
+      computedObligations,
+      state.units,
+      state.tenants,
+      state.payments,
+      state.referenceDate,
+    ]
   );
+
+  const dueUrgencyCounts = useMemo(() => {
+    const counts = {
+      All: nextRentDueSchedule.length,
+      Overdue: 0,
+      'Due Soon': 0,
+      Upcoming: 0,
+      Scheduled: 0,
+    };
+    for (const item of nextRentDueSchedule) {
+      counts[item.urgency] += 1;
+    }
+    return counts;
+  }, [nextRentDueSchedule]);
+
+  const filteredNextRentDues = useMemo(() => {
+    if (dueUrgencyFilter === 'All') return nextRentDueSchedule;
+    return nextRentDueSchedule.filter((item) => item.urgency === dueUrgencyFilter);
+  }, [nextRentDueSchedule, dueUrgencyFilter]);
 
   const multiYearAndMultiDueTenants = useMemo(() => {
     return state.tenants
@@ -847,8 +878,8 @@ export function DashboardView() {
           </div>
         </div>
 
-        {/* Chart 3: Shops vs Apartments Contribution (4 cols) */}
-        <div className="lg:col-span-4 hig-card p-5 sm:p-6">
+        {/* Chart 3: Shops vs Apartments Contribution (6 cols) */}
+        <div className="lg:col-span-6 hig-card p-5 sm:p-6">
           <div className="flex items-center gap-2 mb-4">
             <Building className="w-4 h-4 text-[var(--accent-ink)] shrink-0" />
             <h2 className="hig-headline">Shops vs Apartments Contribution</h2>
@@ -883,8 +914,8 @@ export function DashboardView() {
           </div>
         </div>
 
-        {/* Chart 4: Number of Tenants in Arrears & Payment Status Breakdown (4 cols) */}
-        <div className="lg:col-span-4 hig-card p-5 sm:p-6">
+        {/* Chart 4: Number of Tenants in Arrears & Payment Status Breakdown (6 cols) */}
+        <div className="lg:col-span-6 hig-card p-5 sm:p-6">
           <div className="flex items-center gap-2 mb-4">
             <Users className="w-4 h-4 shrink-0" style={{ color: 'var(--status-danger-ink)' }} />
             <h2 className="hig-headline">Number of Tenants in Arrears</h2>
@@ -950,59 +981,214 @@ export function DashboardView() {
             </div>
           </div>
         </div>
+      </section>
 
-        {/* Chart 5: Upcoming Due Dates Calendar (4 cols) */}
-        <div className="lg:col-span-4 hig-card p-5 sm:p-6">
-          <div className="flex items-center justify-between gap-2 mb-4">
-            <div className="flex items-center gap-2 min-w-0">
-              <CalendarClock className="w-4 h-4 text-[var(--accent-ink)] shrink-0" />
-              <h2 className="hig-headline truncate">Upcoming Due Dates Calendar</h2>
+      {/* Next Rents Due & Renewal Timeline (Prominent Full-Width Panel) */}
+      <section className="hig-card p-5 sm:p-6 space-y-4" data-testid="dashboard-next-rents-due">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <CalendarClock className="w-5 h-5 text-[var(--accent-ink)] shrink-0" />
+              <h2 className="hig-headline">Next Rents Due &amp; Renewal Timeline</h2>
             </div>
+            <p className="hig-footnote mt-0.5">
+              Earliest open, partially paid, or projected renewal rent due date for every active tenancy (as of{' '}
+              {formatDateShort(state.referenceDate)}).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => openCalendarSyncFor()}
-              className="hig-btn-primary !px-3 !text-[0.8125rem] whitespace-nowrap shrink-0"
+              className="hig-btn-primary !px-3.5 !text-[0.8125rem] whitespace-nowrap shrink-0"
             >
               <Calendar className="w-3.5 h-3.5" />
               <span>Sync Calendar</span>
             </button>
           </div>
-          <div className="space-y-2 max-h-[224px] overflow-y-auto pr-1">
-            {upcomingDueDates.length === 0 ? (
-              <p className="hig-footnote">No upcoming renewals or open dues.</p>
-            ) : (
-              upcomingDueDates.slice(0, 7).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSelectedTenantIdForDrawer(item.tenantId)}
-                  className="w-full min-h-[48px] text-left p-2.5 rounded-xl bg-[var(--bg-surface-secondary)] hover:bg-[var(--bg-surface-tertiary)] border border-[var(--border-subtle)] flex items-center justify-between gap-2 transition-colors"
-                >
-                  <div className="min-w-0">
-                    <span className="text-[0.875rem] font-medium text-[var(--ink-primary)] block truncate">
-                      {item.tenantName}
-                    </span>
-                    <span className="hig-caption font-mono-nums block truncate">
-                      {item.unitCode} · {formatDateShort(item.dueDate)} (
-                      {item.daysUntilDue >= 0 ? `in ${item.daysUntilDue}d` : `${Math.abs(item.daysUntilDue)}d ago`})
-                    </span>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <span className="text-[0.875rem] font-mono-nums font-semibold text-[var(--ink-primary)] block">
-                      {formatNaira(item.amount)}
-                    </span>
-                    <span
-                      className="text-[0.6875rem] font-semibold"
-                      style={{ color: 'var(--status-warning-ink)' }}
-                    >
-                      {item.statusLabel}
-                    </span>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
         </div>
+
+        {/* Urgency Filter Strip */}
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'All', label: 'All Tenancies', count: dueUrgencyCounts.All },
+              { id: 'Overdue', label: 'Overdue', count: dueUrgencyCounts.Overdue },
+              { id: 'Due Soon', label: 'Due ≤ 30d', count: dueUrgencyCounts['Due Soon'] },
+              { id: 'Upcoming', label: '31–90d', count: dueUrgencyCounts.Upcoming },
+              { id: 'Scheduled', label: 'Later (> 90d)', count: dueUrgencyCounts.Scheduled },
+            ] as const
+          ).map((pill) => {
+            const active = dueUrgencyFilter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setDueUrgencyFilter(pill.id)}
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-[0.75rem] font-semibold transition-all border inline-flex items-center gap-1.5 ${
+                  active
+                    ? 'bg-[var(--accent)] text-white border-transparent shadow-sm'
+                    : 'bg-[var(--bg-surface-secondary)] text-[var(--ink-secondary)] border-[var(--border-hairline)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <span>{pill.label}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-md text-[0.6875rem] font-mono-nums ${
+                    active ? 'bg-white/20 text-white' : 'bg-[var(--bg-surface)] text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {pill.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {filteredNextRentDues.length === 0 ? (
+          <div className="hig-card-inset p-6 text-center hig-footnote">
+            No tenancies match this due-date window.
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {(showAllUpcomingDues
+                ? filteredNextRentDues
+                : filteredNextRentDues.slice(0, 9)
+              ).map((item) => {
+                const isOverdue = item.urgency === 'Overdue';
+                const isDueSoon = item.urgency === 'Due Soon';
+                const isUpcoming = item.urgency === 'Upcoming';
+                const countdownText =
+                  item.daysUntilDue < 0
+                    ? `${Math.abs(item.daysUntilDue)}d overdue`
+                    : item.daysUntilDue === 0
+                    ? 'Due today'
+                    : `in ${item.daysUntilDue}d`;
+
+                const badgeBg = isOverdue
+                  ? 'var(--status-danger-bg)'
+                  : isDueSoon
+                  ? 'var(--status-warning-bg)'
+                  : isUpcoming
+                  ? 'var(--status-info-bg)'
+                  : 'var(--status-neutral-bg)';
+                const badgeInk = isOverdue
+                  ? 'var(--status-danger-ink)'
+                  : isDueSoon
+                  ? 'var(--status-warning-ink)'
+                  : isUpcoming
+                  ? 'var(--status-info-ink)'
+                  : 'var(--status-neutral-ink)';
+
+                const canPreselectObligation =
+                  item.source === 'Open Obligation' || item.source === 'Partially Paid Cycle';
+
+                return (
+                  <div
+                    key={item.id}
+                    className="hig-card-inset p-3.5 flex flex-col justify-between gap-3 border border-[var(--border-hairline)]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono-nums font-semibold text-[0.9375rem] text-[var(--ink-primary)]">
+                            {formatDateShort(item.dueDate)}
+                          </span>
+                          <span
+                            className="px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold font-mono-nums"
+                            style={{ backgroundColor: badgeBg, color: badgeInk }}
+                          >
+                            {countdownText}
+                          </span>
+                        </div>
+                        <p className="text-[0.875rem] font-semibold text-[var(--ink-primary)] truncate mt-1">
+                          {item.unitCode} · {item.tenantName}
+                        </p>
+                        <p className="hig-caption truncate">
+                          {item.displayType} · {item.periodLabel}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className="font-mono-nums font-bold text-[0.9375rem] text-[var(--ink-primary)] block">
+                          {formatNaira(item.amountRemaining)}
+                        </span>
+                        <span className="hig-caption block">
+                          {item.amountPaid > 0 ? 'remaining' : item.source === 'Projected Renewal' ? 'projected' : 'due'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {item.amountPaid > 0 ? (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[0.72rem] font-mono-nums">
+                          <span style={{ color: 'var(--status-success-ink)' }} className="font-semibold">
+                            {formatNaira(item.amountPaid)} paid ({item.progressPct}%)
+                          </span>
+                          <span className="text-[var(--ink-tertiary)]">
+                            {item.trancheCount} tranche{item.trancheCount === 1 ? '' : 's'} · of{' '}
+                            {formatNaira(item.expectedAmount)}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-tertiary)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#34C759]"
+                            style={{ width: `${item.progressPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between text-[0.72rem] text-[var(--ink-tertiary)]">
+                        <span>{item.source}</span>
+                        <span className="font-mono-nums">Full cycle {formatNaira(item.expectedAmount)}</span>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 pt-1 border-t border-[var(--border-hairline)]">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTenantIdForDrawer(item.tenantId)}
+                        className="hig-btn-secondary !min-h-[34px] !py-1 !px-2.5 !text-[0.75rem] flex-1"
+                      >
+                        Inspect Tenant
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreselectedTenantForPayment(item.tenantId);
+                          setPreselectedObligationIdForPayment(
+                            canPreselectObligation ? item.id : null
+                          );
+                          setOpenRecordPaymentModal(true);
+                        }}
+                        className="hig-btn-primary !min-h-[34px] !py-1 !px-2.5 !text-[0.75rem] flex-1"
+                      >
+                        {item.amountPaid > 0
+                          ? 'Add Tranche'
+                          : item.source === 'Projected Renewal'
+                          ? 'Pre-Pay Next'
+                          : 'Record Pay'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {filteredNextRentDues.length > 9 && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowAllUpcomingDues((v) => !v)}
+                  className="hig-btn-secondary !min-h-[38px] !px-4 !text-[0.8125rem]"
+                >
+                  {showAllUpcomingDues
+                    ? 'Show Fewer'
+                    : `Show All ${filteredNextRentDues.length} Tenancies`}
+                </button>
+              </div>
+            )}
+          </>
+        )}
       </section>
 
       {/* Arrears Ageing & Attention Queues Split */}
@@ -1267,11 +1453,12 @@ export function DashboardView() {
                         type="button"
                         onClick={() => {
                           setPreselectedTenantForPayment(tenant.id);
+                          setPreselectedObligationIdForPayment(co.obligation.id);
                           setOpenRecordPaymentModal(true);
                         }}
                         className="hig-btn-primary flex-1"
                       >
-                        Pay
+                        {co.amountAllocated > 0 ? 'Add Tranche' : 'Pay'}
                       </button>
                     )}
                   </div>
@@ -1400,11 +1587,12 @@ export function DashboardView() {
                               type="button"
                               onClick={() => {
                                 setPreselectedTenantForPayment(tenant.id);
+                                setPreselectedObligationIdForPayment(co.obligation.id);
                                 setOpenRecordPaymentModal(true);
                               }}
                               className="hig-btn-primary !px-3.5"
                             >
-                              Pay
+                              {co.amountAllocated > 0 ? 'Add Tranche' : 'Pay'}
                             </button>
                           )}
                         </div>

@@ -4,6 +4,7 @@ import type {
   CommissionRecord,
   Payment,
   PaymentAllocation,
+  PaymentCategoryDefinition,
   PaymentMethod,
   ReceiptRequest,
   RentalAppState,
@@ -93,6 +94,212 @@ export function extractObligationCycleLabel(label: string, dueDate: string): str
   const singleMatch = label.match(/\b(20\d{2})\b/);
   if (singleMatch) return singleMatch[1];
   return dueDate.slice(0, 4) || 'Unknown';
+}
+
+export function doesObligationMatchCycle(
+  ob: Pick<RentalObligation, 'rentalPeriodLabel' | 'dueDate'>,
+  targetYear: string
+): boolean {
+  const target = targetYear.trim().toLowerCase();
+  if (!target) return false;
+  const coLabel = extractObligationCycleLabel(ob.rentalPeriodLabel, ob.dueDate).toLowerCase();
+  if (coLabel === target) return true;
+
+  // Allow single year (e.g. "2027") to match span cycles ending in that year ("2026/2027")
+  // or obligations whose dueDate falls in that year (e.g. dueDate "2027-08-31").
+  if (/^20\d{2}$/.test(target)) {
+    if (coLabel.includes('/')) {
+      const parts = coLabel.split('/');
+      if (parts[parts.length - 1] === target) return true;
+    }
+    if (ob.dueDate.startsWith(`${target}-`)) {
+      return true;
+    }
+  }
+
+  // Allow span input ("2026/2027") to match obligation whose cycle matches end year if label mentions it
+  if (target.includes('/')) {
+    const parts = target.split('/');
+    const endYr = parts[parts.length - 1];
+    if (endYr && coLabel === endYr && ob.dueDate.startsWith(`${endYr}-`)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export interface ObligationTranche {
+  paymentId: string;
+  systemRef: string;
+  dateReceived: string;
+  timeReceived?: string;
+  method: PaymentMethod;
+  bankReference: string;
+  notes: string;
+  allocatedAmount: number;
+  paymentTotal: number;
+  rentYearCovered: string;
+  trancheNumber: number;
+  totalTranches: number;
+}
+
+export function getObligationTranches(
+  obligationId: string,
+  payments: Payment[],
+  obligations: RentalObligation[] = []
+): ObligationTranche[] {
+  const matched = payments
+    .filter((p) => p.status === 'Confirmed')
+    .map((p) => {
+      const allocatedAmount = p.allocations
+        .filter((a) => a.obligationId === obligationId && a.amount > 0)
+        .reduce((s, a) => s + a.amount, 0);
+      return { payment: p, allocatedAmount };
+    })
+    .filter((item) => item.allocatedAmount > 0)
+    .sort((a, b) => {
+      const dateCmp = a.payment.dateReceived.localeCompare(b.payment.dateReceived);
+      if (dateCmp !== 0) return dateCmp;
+      const timeCmp = (a.payment.timeReceived || '').localeCompare(b.payment.timeReceived || '');
+      if (timeCmp !== 0) return timeCmp;
+      return a.payment.dateRecorded.localeCompare(b.payment.dateRecorded);
+    });
+
+  const totalTranches = matched.length;
+  return matched.map((item, idx) => ({
+    paymentId: item.payment.id,
+    systemRef: item.payment.systemRef,
+    dateReceived: item.payment.dateReceived,
+    timeReceived: item.payment.timeReceived,
+    method: item.payment.method,
+    bankReference: item.payment.bankReference,
+    notes: item.payment.notes,
+    allocatedAmount: Math.round(item.allocatedAmount * 100) / 100,
+    paymentTotal: item.payment.amount,
+    rentYearCovered: getEffectivePaymentRentYear(item.payment, obligations),
+    trancheNumber: idx + 1,
+    totalTranches,
+  }));
+}
+
+export interface GuidedObligationMatchInput {
+  tenantId: string;
+  agreementId?: string;
+  categoryKey: 'rent' | 'levy' | `custom:${string}`;
+  customCategory?: PaymentCategoryDefinition;
+  effectiveYear: string;
+  selectedObligationId?: string | null;
+}
+
+export function obligationMatchesCategory(
+  ob: Pick<RentalObligation, 'chargeType' | 'categoryId' | 'categoryLabel'>,
+  categoryKey: 'rent' | 'levy' | `custom:${string}`,
+  customCategory?: PaymentCategoryDefinition
+): boolean {
+  if (categoryKey === 'rent') return ob.chargeType === 'Rent';
+  if (categoryKey === 'levy') return ob.chargeType === 'Security Levy';
+  if (customCategory) {
+    return (
+      ob.chargeType === 'Other Charge' &&
+      (ob.categoryId === customCategory.id ||
+        ob.categoryLabel?.trim().toLowerCase() === customCategory.label.trim().toLowerCase())
+    );
+  }
+  return false;
+}
+
+export function matchGuidedObligation(
+  computedObligations: ComputedObligation[],
+  input: GuidedObligationMatchInput
+): ComputedObligation | undefined {
+  if (input.selectedObligationId) {
+    const direct = computedObligations.find(
+      (co) =>
+        co.obligation.id === input.selectedObligationId &&
+        co.obligation.tenantId === input.tenantId &&
+        obligationMatchesCategory(co.obligation, input.categoryKey, input.customCategory)
+    );
+    if (direct) return direct;
+  }
+
+  const scoped = computedObligations.filter((co) => {
+    if (co.obligation.tenantId !== input.tenantId) return false;
+    if (input.agreementId && co.obligation.agreementId !== input.agreementId) return false;
+    return obligationMatchesCategory(co.obligation, input.categoryKey, input.customCategory);
+  });
+
+  // Prefer exact cycle label match first, then flexible cycle/due-year match
+  const exactCandidates = scoped.filter(
+    (co) =>
+      extractObligationCycleLabel(co.obligation.rentalPeriodLabel, co.obligation.dueDate).toLowerCase() ===
+      input.effectiveYear.trim().toLowerCase()
+  );
+  if (exactCandidates.length > 0) {
+    return exactCandidates.find((c) => c.amountOutstanding > 0) || exactCandidates[0];
+  }
+
+  const fuzzyCandidates = scoped.filter((co) =>
+    doesObligationMatchCycle(co.obligation, input.effectiveYear)
+  );
+  if (fuzzyCandidates.length > 0) {
+    return fuzzyCandidates.find((c) => c.amountOutstanding > 0) || fuzzyCandidates[0];
+  }
+
+  return undefined;
+}
+
+export interface ObligationYearSummary {
+  obligationId: string;
+  cycleLabel: string;
+  rentalPeriodLabel: string;
+  categoryLabel: string;
+  chargeType: RentalObligation['chargeType'];
+  dueDate: string;
+  originalAmount: number;
+  amountPaid: number;
+  amountOutstanding: number;
+  progressPct: number;
+  settlementPosition: ComputedObligation['settlementPosition'];
+  dueDatePosition: ComputedObligation['dueDatePosition'];
+  daysPastDue: number;
+  tranches: ObligationTranche[];
+}
+
+export function getTenantObligationYearSummaries(
+  tenantId: string,
+  computedObligations: ComputedObligation[],
+  payments: Payment[]
+): ObligationYearSummary[] {
+  const allObs = computedObligations.map((c) => c.obligation);
+  return computedObligations
+    .filter((co) => co.obligation.tenantId === tenantId)
+    .slice()
+    .sort((a, b) => a.obligation.dueDate.localeCompare(b.obligation.dueDate))
+    .map((co) => {
+      const orig = co.obligation.originalAmount;
+      const progressPct =
+        orig > 0 ? Math.min(100, Math.round((co.amountAllocated / orig) * 100)) : 0;
+      return {
+        obligationId: co.obligation.id,
+        cycleLabel: extractObligationCycleLabel(
+          co.obligation.rentalPeriodLabel,
+          co.obligation.dueDate
+        ),
+        rentalPeriodLabel: co.obligation.rentalPeriodLabel,
+        categoryLabel: getObligationCategoryLabel(co.obligation),
+        chargeType: co.obligation.chargeType,
+        dueDate: co.obligation.dueDate,
+        originalAmount: orig,
+        amountPaid: co.amountAllocated,
+        amountOutstanding: co.amountOutstanding,
+        progressPct,
+        settlementPosition: co.settlementPosition,
+        dueDatePosition: co.dueDatePosition,
+        daysPastDue: co.daysPastDue,
+        tranches: getObligationTranches(co.obligation.id, payments, allObs),
+      };
+    });
 }
 
 export function deriveRentYearLabel(
