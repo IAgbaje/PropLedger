@@ -11,6 +11,7 @@ import {
   sanitizePropertyProfile,
   sanitizeSystemSettings,
   sanitizeViewerEmails,
+  sanitizeViewerTenantForFirestore,
   stripSyncMetadata,
   stripUndefined,
   WORKSPACE_SUBCOLLECTIONS,
@@ -161,7 +162,27 @@ test('viewerEmails and unit apartment classification sanitize and strip sync met
   );
 
   assert.equal(isViewerReadableSubcollection('units'), true);
+  assert.equal(isViewerReadableSubcollection('viewerTenants'), true);
+  assert.equal(isViewerReadableSubcollection('tenants'), false);
   assert.equal(isViewerReadableSubcollection('notifications'), false);
+
+  const sanitizedViewerTenant = sanitizeViewerTenantForFirestore(
+    {
+      ...SEED_STATE.tenants[0],
+      phone: '+234 800 000 0000',
+      email: 'private@example.com',
+      notes: 'Confidential manager note',
+      pauseReason: 'Internal pause note',
+    },
+    'owner1',
+    'TS',
+    ['Viewer@Example.com']
+  );
+  assert.equal('phone' in sanitizedViewerTenant, false);
+  assert.equal('email' in sanitizedViewerTenant, false);
+  assert.equal('notes' in sanitizedViewerTenant, false);
+  assert.equal('pauseReason' in sanitizedViewerTenant, false);
+  assert.deepEqual(sanitizedViewerTenant.viewerEmails, ['viewer@example.com']);
 
   const sanitizedUnit = sanitizeEntityForFirestore(
     'units',

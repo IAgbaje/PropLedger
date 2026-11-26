@@ -37,6 +37,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const {
     state,
     workspaceRole,
+    viewerAccessStatus,
+    canToggleViewerPreview,
     viewerPreviewMode,
     setViewerPreviewMode,
     isReadOnlyViewer,
@@ -311,7 +313,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     /
                   </span>
                   <h2 className="text-[0.9375rem] sm:text-[1.0625rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
-                    {state.property.name}
+                    {viewerAccessStatus === 'checking' ||
+                    viewerAccessStatus === 'sign-in-required' ||
+                    viewerAccessStatus === 'unauthorized'
+                      ? 'Shared Portfolio'
+                      : state.property.name}
                   </h2>
                   <span
                     className="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[0.75rem] font-semibold shrink-0"
@@ -358,7 +364,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </button>
             )}
 
-            {workspaceRole === 'admin' && (
+            {workspaceRole === 'admin' && canToggleViewerPreview && (
               <button
                 type="button"
                 onClick={() => setViewerPreviewMode(!viewerPreviewMode)}

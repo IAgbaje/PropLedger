@@ -5,6 +5,7 @@ interface GoogleSignInButtonProps {
   disabled?: boolean;
   loading?: boolean;
   label?: string;
+  loadingLabel?: string;
 }
 
 export function GoogleSignInButton({
@@ -12,6 +13,7 @@ export function GoogleSignInButton({
   disabled = false,
   loading = false,
   label = 'Sign in with Google',
+  loadingLabel = 'Connecting Gmail...',
 }: GoogleSignInButtonProps) {
   return (
     <button
@@ -51,7 +53,7 @@ export function GoogleSignInButton({
           </svg>
         </div>
         <span className="gsi-material-button-contents">
-          {loading ? 'Connecting Gmail...' : label}
+          {loading ? loadingLabel : label}
         </span>
         <span style={{ display: 'none' }}>{label}</span>
       </div>

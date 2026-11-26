@@ -20,7 +20,7 @@ export const WORKSPACE_SUBCOLLECTIONS = [
 
 export const VIEWER_READABLE_SUBCOLLECTIONS = [
   'units',
-  'tenants',
+  'viewerTenants',
   'agreements',
   'obligations',
   'payments',
@@ -28,8 +28,9 @@ export const VIEWER_READABLE_SUBCOLLECTIONS = [
 ] as const;
 
 export type WorkspaceSubcollection = (typeof WORKSPACE_SUBCOLLECTIONS)[number];
+export type FirestoreSubcollection = WorkspaceSubcollection | 'viewerTenants';
 
-export function isViewerReadableSubcollection(sub: WorkspaceSubcollection): boolean {
+export function isViewerReadableSubcollection(sub: FirestoreSubcollection): boolean {
   return (VIEWER_READABLE_SUBCOLLECTIONS as readonly string[]).includes(sub);
 }
 
@@ -447,6 +448,32 @@ export function sanitizeEntityForFirestore<T extends Record<string, unknown>>(
     ...(isViewerReadableSubcollection(collectionName)
       ? { viewerEmails: sanitizeViewerEmails(viewerEmails) }
       : {}),
+    ownerUid,
+    syncedAt: syncedAtMarker,
+  };
+}
+
+export function sanitizeViewerTenantForFirestore<T extends Record<string, unknown>>(
+  rawRecord: T,
+  ownerUid: string,
+  syncedAtMarker: unknown,
+  viewerEmails?: string[]
+): Record<string, unknown> {
+  const base = stripUndefined({ ...rawRecord }) as Record<string, unknown>;
+  const safeId = truncateString(base.id, 128);
+  const doc = {
+    id: safeId,
+    firstName: truncateString(base.firstName, 80),
+    lastName: truncateString(base.lastName, 80),
+    alias: optStr(base.alias, 120),
+    archived: Boolean(base.archived),
+    historicalLateCycles: Math.max(0, Number(base.historicalLateCycles) || 0),
+    createdAt: truncateString(base.createdAt || new Date().toISOString(), 40),
+  };
+
+  return {
+    ...stripUndefined(doc),
+    viewerEmails: sanitizeViewerEmails(viewerEmails),
     ownerUid,
     syncedAt: syncedAtMarker,
   };

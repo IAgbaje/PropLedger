@@ -220,7 +220,7 @@ service cloud.firestore {
 
     function isValidTenant(data) {
       return data.keys().hasAll(['ownerUid', 'id', 'firstName', 'lastName', 'phone', 'email', 'archived', 'notificationsPaused', 'historicalLateCycles', 'createdAt', 'syncedAt']) &&
-        data.keys().hasOnly(['ownerUid', 'id', 'firstName', 'lastName', 'alias', 'phone', 'email', 'archived', 'notificationsPaused', 'pauseReason', 'behaviourOverride', 'behaviourOverrideReason', 'historicalLateCycles', 'createdAt', 'notes', 'viewerEmails', 'syncedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'id', 'firstName', 'lastName', 'alias', 'phone', 'email', 'archived', 'notificationsPaused', 'pauseReason', 'behaviourOverride', 'behaviourOverrideReason', 'historicalLateCycles', 'createdAt', 'notes', 'syncedAt']) &&
         isValidId(data.ownerUid) && data.ownerUid == request.auth.uid &&
         isValidId(data.id) &&
         data.firstName is string && data.firstName.size() <= 80 &&
@@ -237,6 +237,21 @@ service cloud.firestore {
         data.historicalLateCycles is number && data.historicalLateCycles >= 0 &&
         data.createdAt is string && data.createdAt.size() <= 40 &&
         isOptString(data, 'notes', 1000) &&
+        data.syncedAt == request.time;
+    }
+
+    function isValidViewerTenant(data) {
+      return data.keys().hasAll(['ownerUid', 'id', 'firstName', 'lastName', 'archived', 'historicalLateCycles', 'createdAt', 'syncedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'id', 'firstName', 'lastName', 'alias', 'archived', 'historicalLateCycles', 'createdAt', 'viewerEmails', 'syncedAt']) &&
+        isValidId(data.ownerUid) && data.ownerUid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.firstName is string && data.firstName.size() <= 80 &&
+        data.lastName is string && data.lastName.size() <= 80 &&
+        isOptString(data, 'alias', 120) &&
+        (data.firstName.size() >= 1 || data.lastName.size() >= 1 || ('alias' in data && data.alias is string && data.alias.size() >= 1)) &&
+        data.archived is bool &&
+        data.historicalLateCycles is number && data.historicalLateCycles >= 0 &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
         isOptViewerEmails(data) &&
         data.syncedAt == request.time;
     }
@@ -576,15 +591,28 @@ service cloud.firestore {
       }
 
       match /tenants/{tenantId} {
-        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(tenantId) && (isWorkspaceOwner(workspaceId) || isAdmin() || isAuthorizedViewer(workspaceId));
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin() || isAuthorizedViewerDoc(resource.data));
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(tenantId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
         allow create: if isVerifiedUser() && isValidId(workspaceId) && isValidId(tenantId) && isValidTenant(incoming()) && isWorkspaceOwner(workspaceId);
         allow update: if isVerifiedUser() && isValidId(workspaceId) && isValidId(tenantId) && isValidTenant(incoming()) &&
           (isWorkspaceOwner(workspaceId) || isAdmin()) &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().id == existing().id &&
           incoming().createdAt == existing().createdAt &&
-          (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'alias', 'phone', 'email', 'archived', 'notificationsPaused', 'pauseReason', 'behaviourOverride', 'behaviourOverrideReason', 'historicalLateCycles', 'notes', 'viewerEmails', 'syncedAt']));
+          (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'alias', 'phone', 'email', 'archived', 'notificationsPaused', 'pauseReason', 'behaviourOverride', 'behaviourOverrideReason', 'historicalLateCycles', 'notes', 'syncedAt']));
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(tenantId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+      }
+
+      match /viewerTenants/{tenantId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(tenantId) && (isWorkspaceOwner(workspaceId) || isAdmin() || isAuthorizedViewer(workspaceId));
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin() || isAuthorizedViewerDoc(resource.data));
+        allow create: if isVerifiedUser() && isValidId(workspaceId) && isValidId(tenantId) && isValidViewerTenant(incoming()) && isWorkspaceOwner(workspaceId);
+        allow update: if isVerifiedUser() && isValidId(workspaceId) && isValidId(tenantId) && isValidViewerTenant(incoming()) &&
+          (isWorkspaceOwner(workspaceId) || isAdmin()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'alias', 'archived', 'historicalLateCycles', 'viewerEmails', 'syncedAt']));
         allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(tenantId) && (isWorkspaceOwner(workspaceId) || isAdmin());
       }
 

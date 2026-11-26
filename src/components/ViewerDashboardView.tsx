@@ -6,9 +6,14 @@ import {
   Eye,
   FileCheck2,
   Lock,
+  LogOut,
+  RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
+import { useIntegrations } from '../context/IntegrationContext';
 import { useRentalStore } from '../context/RentalStore';
 import { formatNaira } from '../utils/format';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { StatusBadge } from './StatusBadge';
 import { SearchInput } from './TableToolbarControls';
 
@@ -26,7 +31,20 @@ function getReceiptTone(
 }
 
 export function ViewerDashboardView() {
-  const { state, viewerSummary } = useRentalStore();
+  const {
+    state,
+    viewerSummary,
+    viewerAccessStatus,
+    viewerAccessError,
+    openOwnWorkspace,
+  } = useRentalStore();
+  const {
+    gmailUser,
+    isGmailSigningIn,
+    gmailError,
+    connectGmail,
+    disconnectGmail,
+  } = useIntegrations();
   const [section, setSection] = useState<ViewerSectionTab>('units');
   const [search, setSearch] = useState('');
   const [arrearsOnlyOverdue, setArrearsOnlyOverdue] = useState(false);
@@ -96,13 +114,37 @@ export function ViewerDashboardView() {
     });
   }, [viewerSummary.receipts, receiptFilter, q]);
 
-  const { kpis } = viewerSummary;
+  const handleSwitchAccount = async () => {
+    await disconnectGmail();
+    await connectGmail();
+  };
 
-  return (
-    <div className="space-y-6" data-testid="viewer-dashboard-root">
-      {/* Read-Only Scope Header */}
-      <div className="hig-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
+  if (viewerAccessStatus === 'checking') {
+    return (
+      <div className="max-w-lg mx-auto py-12 sm:py-16" data-testid="viewer-checking-gate">
+        <div className="hig-card p-6 sm:p-8 text-center space-y-4">
+          <div
+            className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center"
+            style={{
+              backgroundColor: 'var(--status-info-bg)',
+              color: 'var(--status-info-ink)',
+            }}
+          >
+            <RefreshCw className="w-5 h-5 animate-spin" />
+          </div>
+          <h1 className="hig-title-2">Verifying Portfolio Access</h1>
+          <p className="hig-callout">
+            Checking your Google sign-in session and read-only permissions for this shared property workspace...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (viewerAccessStatus === 'sign-in-required') {
+    return (
+      <div className="max-w-lg mx-auto py-8 sm:py-14" data-testid="viewer-auth-gate">
+        <div className="hig-card p-6 sm:p-8 space-y-5">
           <div className="flex flex-wrap items-center gap-2">
             <span
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[0.75rem] font-semibold"
@@ -111,19 +153,170 @@ export function ViewerDashboardView() {
                 color: 'var(--status-info-ink)',
               }}
             >
-              <Eye className="w-3.5 h-3.5" />
-              <span>Read-Only Portfolio Dashboard</span>
-            </span>
-            <span className="hig-caption inline-flex items-center gap-1">
-              <Lock className="w-3 h-3" />
-              <span>Non-administrative view · As of {state.referenceDate}</span>
+              <Lock className="w-3.5 h-3.5" />
+              <span>Shared Read-Only Link</span>
             </span>
           </div>
-          <h1 className="hig-title-1 mt-2">{state.property.name}</h1>
-          <p className="hig-callout mt-1">
-            View unit occupancy, tenants with outstanding arrears, and official receipt issuance status. Editing and administrative controls are disabled in this view.
-          </p>
+
+          <div className="space-y-2">
+            <h1 className="hig-title-1">Sign in with Google to View Portfolio</h1>
+            <p className="hig-callout">
+              This shared property dashboard is restricted to authorized partners and stakeholders. Sign in with your authorized Google account to view unit occupancy, outstanding arrears, and issued receipts.
+            </p>
+          </div>
+
+          <div className="pt-1 space-y-3">
+            <GoogleSignInButton
+              onClick={() => void connectGmail()}
+              loading={isGmailSigningIn}
+              label="Sign in with Google"
+              loadingLabel="Signing in..."
+            />
+            {gmailError && (
+              <p className="hig-footnote" style={{ color: 'var(--status-danger-ink)' }}>
+                {gmailError}
+              </p>
+            )}
+          </div>
+
+          <div
+            className="hig-card-inset p-3.5 text-[0.8125rem] text-[var(--ink-secondary)]"
+          >
+            Read-only access enforces strict privacy: tenant phone numbers, email addresses, internal notes, and administrative actions remain disabled.
+          </div>
         </div>
+      </div>
+    );
+  }
+
+  if (viewerAccessStatus === 'unauthorized') {
+    return (
+      <div className="max-w-lg mx-auto py-8 sm:py-14" data-testid="viewer-unauthorized-gate">
+        <div className="hig-card p-6 sm:p-8 space-y-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[0.75rem] font-semibold"
+              style={{
+                backgroundColor: 'var(--status-danger-bg)',
+                color: 'var(--status-danger-ink)',
+              }}
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>Access Restricted</span>
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            <h1 className="hig-title-1">Read-Only Access Not Authorized</h1>
+            <p className="hig-callout">
+              {viewerAccessError ||
+                `${gmailUser?.email || 'Your Google account'} is not listed as an authorized read-only viewer for this workspace.`}
+            </p>
+            <p className="hig-footnote">
+              Ask the property manager to add your Google email under{' '}
+              <strong className="text-[var(--ink-primary)]">
+                Settings &amp; Audit → Multi-User Read-Only Access &amp; Preview
+              </strong>
+              , or switch to an authorized Google account.
+            </p>
+          </div>
+
+          {gmailError && (
+            <p className="hig-footnote" style={{ color: 'var(--status-danger-ink)' }}>
+              {gmailError}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => void handleSwitchAccount()}
+              disabled={isGmailSigningIn}
+              className="hig-btn-primary"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>{isGmailSigningIn ? 'Signing in...' : 'Switch Google Account'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void disconnectGmail()}
+              className="hig-btn-secondary"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out</span>
+            </button>
+            <button
+              type="button"
+              onClick={openOwnWorkspace}
+              className="hig-btn-secondary"
+            >
+              <span>Open My Own Workspace</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const { kpis } = viewerSummary;
+
+  return (
+    <div className="space-y-6" data-testid="viewer-dashboard-root">
+      {/* Read-Only Scope Header */}
+      <div className="hig-card p-5 sm:p-6 flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[0.75rem] font-semibold"
+                style={{
+                  backgroundColor: 'var(--status-info-bg)',
+                  color: 'var(--status-info-ink)',
+                }}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Read-Only Portfolio Dashboard</span>
+              </span>
+              <span className="hig-caption inline-flex items-center gap-1">
+                <Lock className="w-3 h-3" />
+                <span>Non-administrative view · As of {state.referenceDate}</span>
+              </span>
+            </div>
+            <h1 className="hig-title-1 mt-2">{state.property.name}</h1>
+            <p className="hig-callout mt-1">
+              View unit occupancy, tenants with outstanding arrears, and official receipt issuance status. Editing and administrative controls are disabled in this view.
+            </p>
+          </div>
+        </div>
+
+        {!gmailUser && (
+          <div
+            className="hig-card-inset p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            data-testid="viewer-readonly-signin-banner"
+          >
+            <div className="space-y-0.5">
+              <p className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+                Partner or Stakeholder? Sign in with Google
+              </p>
+              <p className="hig-caption">
+                Authenticate with your authorized Google email to load the live shared cloud portfolio.
+              </p>
+              {gmailError && (
+                <p className="hig-caption pt-0.5" style={{ color: 'var(--status-danger-ink)' }}>
+                  {gmailError}
+                </p>
+              )}
+            </div>
+            <div className="shrink-0">
+              <GoogleSignInButton
+                onClick={() => void connectGmail()}
+                loading={isGmailSigningIn}
+                label="Sign in with Google"
+                loadingLabel="Signing in..."
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Summary KPI Cards */}

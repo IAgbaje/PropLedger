@@ -52,6 +52,7 @@ import {
 } from '../utils/rentalEngine';
 import {
   ensureUserAndWorkspace,
+  ensureViewerProjectionSynced,
   findSharedWorkspaceForViewer,
   loadWorkspaceFromFirestore,
   seedWorkspaceSubcollections,
@@ -85,6 +86,11 @@ import {
   type CreateCycleObligationPayload,
   type PaymentEditPayload,
 } from '../utils/paymentReconciliation';
+import {
+  parseWorkspaceUrlParams,
+  resolveViewerAccessDecision,
+  type ViewerAccessStatus,
+} from '../utils/viewerAccess';
 import {
   buildViewerPortfolioSummary,
   isValidViewerEmail,
@@ -182,6 +188,11 @@ interface RentalContextValue {
   state: RentalAppState;
   workspaceRole: WorkspaceRole;
   activeWorkspaceId: string | null;
+  requestedSharedWorkspaceId: string | null;
+  viewerAccessStatus: ViewerAccessStatus;
+  viewerAccessError: string | null;
+  canToggleViewerPreview: boolean;
+  openOwnWorkspace: () => void;
   viewerPreviewMode: boolean;
   setViewerPreviewMode: (enabled: boolean) => void;
   isReadOnlyViewer: boolean;
@@ -424,17 +435,63 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     return hydrateRentalState(SEED_STATE);
   });
 
-  const [workspaceRole, setWorkspaceRole] = useState<WorkspaceRole>('admin');
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
-  const [viewerPreviewMode, setViewerPreviewModeState] = useState<boolean>(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      return params.get('view') === 'readonly';
-    } catch {
-      return false;
-    }
-  });
-  const isReadOnlyViewer = workspaceRole === 'viewer' || viewerPreviewMode;
+  const initialUrlParams = useMemo(
+    () =>
+      parseWorkspaceUrlParams(
+        typeof window !== 'undefined' ? window.location.search : ''
+      ),
+    []
+  );
+
+  const [requestedSharedWorkspaceId, setRequestedSharedWorkspaceId] = useState<string | null>(
+    initialUrlParams.requestedSharedWorkspaceId
+  );
+  const [forceOwnWorkspace, setForceOwnWorkspace] = useState<boolean>(
+    initialUrlParams.forceOwnWorkspace
+  );
+  const [checkedSharedLookup, setCheckedSharedLookup] = useState<boolean>(false);
+  const [authorizedSharedWorkspaceId, setAuthorizedSharedWorkspaceId] = useState<string | null>(
+    null
+  );
+  const [viewerAccessError, setViewerAccessError] = useState<string | null>(null);
+
+  const [workspaceRole, setWorkspaceRole] = useState<WorkspaceRole>(() =>
+    initialUrlParams.requestedSharedWorkspaceId && !initialUrlParams.forceOwnWorkspace
+      ? 'viewer'
+      : 'admin'
+  );
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(
+    initialUrlParams.requestedSharedWorkspaceId && !initialUrlParams.forceOwnWorkspace
+      ? initialUrlParams.requestedSharedWorkspaceId
+      : null
+  );
+  const [viewerPreviewMode, setViewerPreviewModeState] = useState<boolean>(
+    initialUrlParams.requestedReadOnlyParam
+  );
+
+  const viewerDecision = useMemo(
+    () =>
+      resolveViewerAccessDecision({
+        requestedSharedWorkspaceId,
+        forceOwnWorkspace,
+        authReady,
+        signedInUid: gmailUser?.emailVerified ? gmailUser.uid : null,
+        emailVerified: Boolean(gmailUser?.emailVerified),
+        checkedSharedLookup,
+        authorizedSharedWorkspaceId,
+      }),
+    [
+      requestedSharedWorkspaceId,
+      forceOwnWorkspace,
+      authReady,
+      gmailUser,
+      checkedSharedLookup,
+      authorizedSharedWorkspaceId,
+    ]
+  );
+
+  const isReadOnlyViewer =
+    workspaceRole === 'viewer' || viewerPreviewMode || viewerDecision.isExternalSharedTarget;
   const isReadOnlyRef = useRef<boolean>(isReadOnlyViewer);
   isReadOnlyRef.current = isReadOnlyViewer;
 
@@ -454,6 +511,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<RentalAppState>(state);
   stateRef.current = state;
   const hydratedUidRef = useRef<string | null>(null);
+  const hydratedKeyRef = useRef<string | null>(null);
   const isHydratingCloudRef = useRef<boolean>(false);
   const lastSyncedStateRef = useRef<RentalAppState | null>(null);
   const syncChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -464,17 +522,42 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
 
   const READ_ONLY_ERROR = 'Read-only view: administrative edits are disabled.';
 
-  const setViewerPreviewMode = useCallback((enabled: boolean) => {
-    if (workspaceRole === 'viewer') return;
-    setViewerPreviewModeState(enabled);
-    if (enabled) {
-      setSelectedTenantIdForDrawer(null);
-      setOpenRecordPaymentModal(false);
-      setEditingPaymentId(null);
-      setComposerOpen(false);
-      setCalendarSyncOpen(false);
+  const setViewerPreviewMode = useCallback(
+    (enabled: boolean) => {
+      if (workspaceRole === 'viewer' || !viewerDecision.canToggleViewerPreview) return;
+      setViewerPreviewModeState(enabled);
+      if (enabled) {
+        setSelectedTenantIdForDrawer(null);
+        setOpenRecordPaymentModal(false);
+        setEditingPaymentId(null);
+        setComposerOpen(false);
+        setCalendarSyncOpen(false);
+      }
+    },
+    [workspaceRole, viewerDecision.canToggleViewerPreview]
+  );
+
+  const openOwnWorkspace = useCallback(() => {
+    hydratedUidRef.current = null;
+    hydratedKeyRef.current = null;
+    lastSyncedStateRef.current = null;
+    setForceOwnWorkspace(true);
+    setRequestedSharedWorkspaceId(null);
+    setCheckedSharedLookup(false);
+    setAuthorizedSharedWorkspaceId(null);
+    setViewerAccessError(null);
+    setViewerPreviewModeState(false);
+    setWorkspaceRole('admin');
+    setActiveWorkspaceId(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('workspace');
+      url.searchParams.delete('view');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // ignore history errors
     }
-  }, [workspaceRole]);
+  }, []);
 
   const openComposerFor = useCallback((prefill?: ComposerPrefill) => {
     if (isReadOnlyRef.current) return;
@@ -512,48 +595,99 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    if (workspaceRole === 'viewer') return;
+    if (workspaceRole === 'viewer' || viewerDecision.isExternalSharedTarget) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
       // ignore quota errors
     }
-  }, [state, workspaceRole]);
+  }, [state, workspaceRole, viewerDecision.isExternalSharedTarget]);
 
   // Hydrate or initialize Firestore workspace when authenticated & email-verified
   useEffect(() => {
+    const isTargetingShared = Boolean(requestedSharedWorkspaceId && !forceOwnWorkspace);
+
     if (!authReady) return;
     if (!gmailUser || !gmailUser.emailVerified) {
       hydratedUidRef.current = null;
+      hydratedKeyRef.current = null;
       lastSyncedStateRef.current = null;
-      setWorkspaceRole('admin');
-      setActiveWorkspaceId(null);
+      setCheckedSharedLookup(false);
+      setAuthorizedSharedWorkspaceId(null);
+      setViewerAccessError(null);
+      setWorkspaceRole(isTargetingShared ? 'viewer' : 'admin');
+      setActiveWorkspaceId(isTargetingShared ? requestedSharedWorkspaceId : null);
       return;
     }
+
     const userId = gmailUser.uid;
-    if (hydratedUidRef.current === userId && (lastSyncedStateRef.current || workspaceRole === 'viewer')) {
+    const hydrationKey = `${userId}:${requestedSharedWorkspaceId || 'none'}:${
+      forceOwnWorkspace ? 'own' : 'auto'
+    }`;
+    if (hydratedKeyRef.current === hydrationKey) {
       return;
     }
 
     let cancelled = false;
     void (async () => {
       try {
-        let requestedWorkspaceId: string | null = null;
-        let forceOwn = false;
-        try {
-          const params = new URLSearchParams(window.location.search);
-          const wsParam = params.get('workspace');
-          if (wsParam === 'own') forceOwn = true;
-          else if (wsParam) requestedWorkspaceId = wsParam;
-        } catch {
-          // ignore search parse errors
-        }
-
         const isBootstrappedAdmin =
           (gmailUser.email || '').trim().toLowerCase() === 'theibraheemagbaje@gmail.com';
+
+        // Case 1: Explicit ?workspace=<ownerUid> opened by someone other than the workspace owner
+        if (isTargetingShared && requestedSharedWorkspaceId && userId !== requestedSharedWorkspaceId) {
+          setCheckedSharedLookup(false);
+          setAuthorizedSharedWorkspaceId(null);
+          setViewerAccessError(null);
+          setWorkspaceRole('viewer');
+          setActiveWorkspaceId(requestedSharedWorkspaceId);
+
+          const matchedId = await findSharedWorkspaceForViewer(
+            gmailUser,
+            requestedSharedWorkspaceId
+          );
+          if (cancelled) return;
+
+          setCheckedSharedLookup(true);
+
+          if (matchedId === requestedSharedWorkspaceId) {
+            const viewerState = await loadWorkspaceFromFirestore(matchedId, { viewerOnly: true });
+            if (cancelled) return;
+            if (viewerState) {
+              hydratedUidRef.current = userId;
+              hydratedKeyRef.current = hydrationKey;
+              isHydratingCloudRef.current = true;
+              lastSyncedStateRef.current = null;
+              setAuthorizedSharedWorkspaceId(matchedId);
+              setWorkspaceRole('viewer');
+              setActiveWorkspaceId(matchedId);
+              setViewerAccessError(null);
+              setSelectedTenantIdForDrawer(null);
+              setOpenRecordPaymentModal(false);
+              setEditingPaymentId(null);
+              setComposerOpen(false);
+              setCalendarSyncOpen(false);
+              setState(viewerState);
+              return;
+            }
+          }
+
+          hydratedUidRef.current = userId;
+          hydratedKeyRef.current = hydrationKey;
+          lastSyncedStateRef.current = null;
+          setAuthorizedSharedWorkspaceId(null);
+          setWorkspaceRole('viewer');
+          setActiveWorkspaceId(requestedSharedWorkspaceId);
+          setViewerAccessError(
+            `${gmailUser.email || 'This Google account'} is not authorized as a read-only viewer for this workspace.`
+          );
+          return;
+        }
+
+        // Case 2: No explicit external target — check if non-admin user is already listed as a viewer
         const sharedWorkspaceId =
-          !forceOwn && (!isBootstrappedAdmin || Boolean(requestedWorkspaceId))
-            ? await findSharedWorkspaceForViewer(gmailUser, requestedWorkspaceId)
+          !forceOwnWorkspace && !isBootstrappedAdmin && !requestedSharedWorkspaceId
+            ? await findSharedWorkspaceForViewer(gmailUser, null)
             : null;
         if (cancelled) return;
 
@@ -562,10 +696,14 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
           if (cancelled) return;
           if (viewerState) {
             hydratedUidRef.current = userId;
+            hydratedKeyRef.current = hydrationKey;
             isHydratingCloudRef.current = true;
             lastSyncedStateRef.current = null;
+            setCheckedSharedLookup(true);
+            setAuthorizedSharedWorkspaceId(sharedWorkspaceId);
             setWorkspaceRole('viewer');
             setActiveWorkspaceId(sharedWorkspaceId);
+            setViewerAccessError(null);
             setSelectedTenantIdForDrawer(null);
             setOpenRecordPaymentModal(false);
             setEditingPaymentId(null);
@@ -576,6 +714,11 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        // Case 3: Owner / Admin workspace (own workspace or owner opening their own share link)
+        setCheckedSharedLookup(true);
+        setAuthorizedSharedWorkspaceId(null);
+        setViewerAccessError(null);
+
         const { isNewWorkspace } = await ensureUserAndWorkspace(gmailUser, stateRef.current);
         if (cancelled) return;
         setWorkspaceRole('admin');
@@ -584,15 +727,22 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
           await seedWorkspaceSubcollections(userId, stateRef.current);
           if (cancelled) return;
           hydratedUidRef.current = userId;
+          hydratedKeyRef.current = hydrationKey;
           lastSyncedStateRef.current = stateRef.current;
         } else {
           const cloudState = await loadWorkspaceFromFirestore(userId);
           if (cancelled) return;
           hydratedUidRef.current = userId;
+          hydratedKeyRef.current = hydrationKey;
           if (cloudState) {
             isHydratingCloudRef.current = true;
             lastSyncedStateRef.current = cloudState;
             setState(cloudState);
+            void ensureViewerProjectionSynced(userId, cloudState).catch((err) => {
+              if (!cancelled) {
+                setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+              }
+            });
           } else {
             lastSyncedStateRef.current = stateRef.current;
           }
@@ -607,7 +757,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, gmailUser, workspaceRole]);
+  }, [authReady, gmailUser, requestedSharedWorkspaceId, forceOwnWorkspace]);
 
   // Incremental delta sync to Firestore on local mutations (strictly admin only)
   useEffect(() => {
@@ -3086,6 +3236,11 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
         state,
         workspaceRole,
         activeWorkspaceId,
+        requestedSharedWorkspaceId,
+        viewerAccessStatus: viewerDecision.status,
+        viewerAccessError,
+        canToggleViewerPreview: viewerDecision.canToggleViewerPreview,
+        openOwnWorkspace,
         viewerPreviewMode,
         setViewerPreviewMode,
         isReadOnlyViewer,

@@ -19,6 +19,7 @@ test('Phase 1 & 6 Completeness: every path in firebase-blueprint.json is matched
     'match /workspaces/{workspaceId}',
     'match /units/{unitId}',
     'match /tenants/{tenantId}',
+    'match /viewerTenants/{tenantId}',
     'match /agreements/{agreementId}',
     'match /obligations/{obligationId}',
     'match /payments/{paymentId}',
@@ -34,7 +35,7 @@ test('Phase 1 & 6 Completeness: every path in firebase-blueprint.json is matched
     'match /auditLogs/{auditId}',
   ];
 
-  assert.equal(Object.keys(blueprint.firestore).length, 19);
+  assert.equal(Object.keys(blueprint.firestore).length, 20);
   for (const frag of requiredMatchFragments) {
     assert.equal(rulesText.includes(frag), true, `Missing match block: ${frag}`);
   }
@@ -120,7 +121,7 @@ test('Dirty Dozen Invariants 1-12: Zero-Trust Eight Pillars structural security 
   assert.equal('viewerEmails' in blueprint.entities.Workspace.properties, true);
   for (const entityName of [
     'UnitRecord',
-    'TenantRecord',
+    'ViewerTenantRecord',
     'AgreementRecord',
     'ObligationRecord',
     'PaymentRecord',
@@ -129,8 +130,14 @@ test('Dirty Dozen Invariants 1-12: Zero-Trust Eight Pillars structural security 
     assert.equal('viewerEmails' in blueprint.entities[entityName].properties, true, `Missing viewerEmails in ${entityName}`);
   }
 
+  assert.equal('viewerEmails' in blueprint.entities.TenantRecord.properties, false, 'TenantRecord must stay admin-only');
+  assert.equal('phone' in blueprint.entities.ViewerTenantRecord.properties, false);
+  assert.equal('email' in blueprint.entities.ViewerTenantRecord.properties, false);
+  assert.equal('notes' in blueprint.entities.ViewerTenantRecord.properties, false);
+
   assert.equal(rulesText.includes('function isAuthorizedViewerDoc(docData)'), true);
   assert.equal(rulesText.includes('function isAuthorizedViewer(workspaceId)'), true);
+  assert.equal(rulesText.includes('function isValidViewerTenant(data)'), true);
   assert.equal(rulesText.includes("'apartmentCategory'"), true);
   assert.equal(rulesText.includes("'apartmentType'"), true);
   assert.equal(rulesText.includes("'features'"), true);
@@ -145,8 +152,9 @@ test('Dirty Dozen Invariants 1-12: Zero-Trust Eight Pillars structural security 
     assert.equal(/\b(get|exists)\s*\(/.test(line), false, `Forbidden get()/exists() in allow list: ${line}`);
   }
 
-  // Admin-only subcollections must NEVER grant viewer read access
+  // Admin-only subcollections (including PII-bearing /tenants) must NEVER grant viewer read access
   for (const adminSub of [
+    'tenants',
     'notifications',
     'smsTemplates',
     'commitments',

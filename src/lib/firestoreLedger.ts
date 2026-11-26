@@ -24,12 +24,13 @@ import {
   sanitizePropertyProfile,
   sanitizeSystemSettings,
   sanitizeViewerEmails,
+  sanitizeViewerTenantForFirestore,
   stripSyncMetadata,
   stripUndefined,
   truncateString,
   VIEWER_READABLE_SUBCOLLECTIONS,
   WORKSPACE_SUBCOLLECTIONS,
-  type WorkspaceSubcollection,
+  type FirestoreSubcollection,
 } from '../utils/firestoreSync';
 import { hydrateRentalState } from '../utils/stateHydration';
 import { db } from './firebase';
@@ -39,7 +40,7 @@ const BOOTSTRAPPED_ADMIN_EMAIL = 'theibraheemagbaje@gmail.com';
 
 interface BatchOp {
   type: 'set' | 'delete';
-  subcollection: WorkspaceSubcollection;
+  subcollection: FirestoreSubcollection;
   id: string;
   data?: DocumentData;
 }
@@ -201,7 +202,10 @@ export async function findSharedWorkspaceForViewer(
   const email = user.email.trim().toLowerCase();
   if (!email) return null;
 
-  if (preferredWorkspaceId && isValidFirestoreId(preferredWorkspaceId) && preferredWorkspaceId !== user.uid) {
+  if (preferredWorkspaceId) {
+    if (!isValidFirestoreId(preferredWorkspaceId) || preferredWorkspaceId === user.uid) {
+      return null;
+    }
     try {
       const snap = await getDoc(doc(db, 'workspaces', preferredWorkspaceId));
       if (snap.exists()) {
@@ -212,8 +216,9 @@ export async function findSharedWorkspaceForViewer(
         }
       }
     } catch {
-      // Permission denied or missing preferred workspace; fall through to authorized query
+      // Permission denied or missing preferred workspace
     }
+    return null;
   }
 
   try {
@@ -266,7 +271,7 @@ export async function loadWorkspaceFromFirestore(
   if (!workspaceSnap.exists()) return null;
 
   const rootData = workspaceSnap.data();
-  const targetSubcollections: readonly WorkspaceSubcollection[] = viewerOnly
+  const targetSubcollections: readonly FirestoreSubcollection[] = viewerOnly
     ? VIEWER_READABLE_SUBCOLLECTIONS
     : WORKSPACE_SUBCOLLECTIONS;
 
@@ -291,6 +296,7 @@ export async function loadWorkspaceFromFirestore(
   // Sort collections consistently for display
   subMap.units?.sort(compareByNaturalId);
   subMap.tenants?.sort(compareByNaturalId);
+  subMap.viewerTenants?.sort(compareByNaturalId);
   subMap.agreements?.sort(compareByNaturalId);
   subMap.obligations?.sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')));
   subMap.payments?.sort((a, b) =>
@@ -325,6 +331,8 @@ export async function loadWorkspaceFromFirestore(
     String(b.timestamp || '').localeCompare(String(a.timestamp || ''))
   );
 
+  const resolvedTenants = viewerOnly ? subMap.viewerTenants : subMap.tenants;
+
   return hydrateRentalState(
     {
       referenceDate: typeof rootData.referenceDate === 'string' ? rootData.referenceDate : undefined,
@@ -332,7 +340,7 @@ export async function loadWorkspaceFromFirestore(
       settings: rootData.settings as RentalAppState['settings'] | undefined,
       viewerEmails: viewerOnly ? [] : sanitizeViewerEmails(rootData.viewerEmails),
       units: subMap.units as unknown as RentalAppState['units'],
-      tenants: subMap.tenants as unknown as RentalAppState['tenants'],
+      tenants: resolvedTenants as unknown as RentalAppState['tenants'],
       agreements: subMap.agreements as unknown as RentalAppState['agreements'],
       obligations: subMap.obligations as unknown as RentalAppState['obligations'],
       payments: subMap.payments as unknown as RentalAppState['payments'],
@@ -388,10 +396,66 @@ export async function seedWorkspaceSubcollections(
         id: item.id,
         data: sanitizeEntityForFirestore(subName, item, uid, marker, viewers),
       });
+      if (subName === 'tenants') {
+        ops.push({
+          type: 'set',
+          subcollection: 'viewerTenants',
+          id: item.id,
+          data: sanitizeViewerTenantForFirestore(item, uid, marker, viewers),
+        });
+      }
     }
   }
 
   await commitBatchOperations(uid, ops);
+}
+
+export async function ensureViewerProjectionSynced(
+  uid: string,
+  state: RentalAppState
+): Promise<void> {
+  if (!isValidFirestoreId(uid)) return;
+  const viewers = sanitizeViewerEmails(state.viewerEmails);
+  try {
+    const snap = await getDocs(collection(db, 'workspaces', uid, 'viewerTenants'));
+    const existingIds = new Set(snap.docs.map((d) => d.id));
+    const expectedIds = new Set(state.tenants.map((t) => t.id));
+    const firstDocViewers = snap.docs[0]
+      ? sanitizeViewerEmails(snap.docs[0].data()?.viewerEmails)
+      : [];
+    const needsSync =
+      snap.docs.length !== state.tenants.length ||
+      state.tenants.some((t) => !existingIds.has(t.id)) ||
+      snap.docs.some((d) => !expectedIds.has(d.id)) ||
+      (snap.docs.length > 0 && JSON.stringify(firstDocViewers) !== JSON.stringify(viewers));
+
+    if (!needsSync) return;
+
+    const marker = serverTimestamp();
+    const ops: BatchOp[] = [];
+    for (const d of snap.docs) {
+      if (!expectedIds.has(d.id) && isValidFirestoreId(d.id)) {
+        ops.push({ type: 'delete', subcollection: 'viewerTenants', id: d.id });
+      }
+    }
+    for (const tenant of state.tenants) {
+      if (!isValidFirestoreId(tenant.id)) continue;
+      ops.push({
+        type: 'set',
+        subcollection: 'viewerTenants',
+        id: tenant.id,
+        data: sanitizeViewerTenantForFirestore(
+          tenant as unknown as Record<string, unknown>,
+          uid,
+          marker,
+          viewers
+        ),
+      });
+    }
+    await commitBatchOperations(uid, ops);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `workspaces/${uid}/viewerTenants`);
+  }
 }
 
 export async function syncWorkspaceDeltaToFirestore(
@@ -442,6 +506,13 @@ export async function syncWorkspaceDeltaToFirestore(
         subcollection: subName,
         id: delId,
       });
+      if (subName === 'tenants') {
+        ops.push({
+          type: 'delete',
+          subcollection: 'viewerTenants',
+          id: delId,
+        });
+      }
     }
 
     for (const item of effectiveUpserts) {
@@ -452,6 +523,19 @@ export async function syncWorkspaceDeltaToFirestore(
         id: item.id,
         data: sanitizeEntityForFirestore(subName, item, uid, marker, nextViewers),
       });
+    }
+
+    if (subName === 'tenants') {
+      const viewerTenantUpserts = viewersChanged ? nextList : upserts;
+      for (const item of viewerTenantUpserts) {
+        if (!isValidFirestoreId(item.id)) continue;
+        ops.push({
+          type: 'set',
+          subcollection: 'viewerTenants',
+          id: item.id,
+          data: sanitizeViewerTenantForFirestore(item, uid, marker, nextViewers),
+        });
+      }
     }
   }
 

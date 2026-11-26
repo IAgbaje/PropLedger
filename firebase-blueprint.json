@@ -75,7 +75,7 @@
     },
     "TenantRecord": {
       "title": "TenantRecord",
-      "description": "Tenant contact and compliance record (PII protected per owner/admin).",
+      "description": "Tenant contact and compliance record (strictly owner/admin only).",
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -93,10 +93,27 @@
         "historicalLateCycles": { "type": "number" },
         "createdAt": { "type": "string", "maxLength": 40 },
         "notes": { "type": "string", "maxLength": 1000 },
-        "viewerEmails": { "type": "array" },
         "syncedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "id", "firstName", "lastName", "phone", "email", "archived", "notificationsPaused", "historicalLateCycles", "createdAt", "syncedAt"]
+    },
+    "ViewerTenantRecord": {
+      "title": "ViewerTenantRecord",
+      "description": "Zero-PII tenant projection for authorized read-only viewers (no phone, email, or notes).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firstName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "lastName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "alias": { "type": "string", "maxLength": 120 },
+        "archived": { "type": "boolean" },
+        "historicalLateCycles": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "viewerEmails": { "type": "array" },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "id", "firstName", "lastName", "archived", "historicalLateCycles", "createdAt", "syncedAt"]
     },
     "AgreementRecord": {
       "title": "AgreementRecord",
@@ -435,7 +452,11 @@
     },
     "/workspaces/{workspaceId}/tenants/{tenantId}": {
       "schema": { "$ref": "#/entities/TenantRecord" },
-      "description": "Tenants belonging to the workspace (PII protected)."
+      "description": "Tenants belonging to the workspace (strictly owner/admin PII protected)."
+    },
+    "/workspaces/{workspaceId}/viewerTenants/{tenantId}": {
+      "schema": { "$ref": "#/entities/ViewerTenantRecord" },
+      "description": "Zero-PII tenant name/alias projection readable by authorized read-only viewers."
     },
     "/workspaces/{workspaceId}/agreements/{agreementId}": {
       "schema": { "$ref": "#/entities/AgreementRecord" },
