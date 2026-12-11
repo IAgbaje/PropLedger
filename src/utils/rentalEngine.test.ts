@@ -385,3 +385,41 @@ Shop-14,Corner Shop 14,Shop,Ground Floor,Tunde,Balogun,Baba T,+234 805 112 9044,
   assert.equal(results[1].parsed?.alias, 'Baba T');
 });
 
+test('parseCsvText keeps commas inside quoted fields as a single field', () => {
+  const csv = 'name,note\n"Okafor, Jr",ok\nAdebowale,fine';
+  const { headers, rows } = parseCsvText(csv);
+  assert.deepEqual(headers, ['name', 'note']);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].name, 'Okafor, Jr');
+  assert.equal(rows[0].note, 'ok');
+  assert.equal(rows[1].name, 'Adebowale');
+});
+
+test('parseCsvText keeps newlines inside quoted fields without corrupting columns', () => {
+  // The old line-first split broke every following column on an embedded newline.
+  const csv = 'unitCode,notes,rent\nB-203,"Line one\nLine two",1350000\nK-01,single,95000';
+  const { rows } = parseCsvText(csv);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].unitCode, 'B-203');
+  assert.equal(rows[0].notes, 'Line one\nLine two');
+  assert.equal(rows[0].rent, '1350000');
+  assert.equal(rows[1].unitCode, 'K-01');
+  assert.equal(rows[1].rent, '95000');
+});
+
+test('parseCsvText unescapes doubled quotes per RFC 4180', () => {
+  const csv = 'name,alias\n"Mama ""Ngozi""",host';
+  const { rows } = parseCsvText(csv);
+  assert.equal(rows[0].name, 'Mama "Ngozi"');
+  assert.equal(rows[0].alias, 'host');
+});
+
+test('parseCsvText handles CRLF line endings and drops blank lines', () => {
+  const csv = 'a,b\r\n1,2\r\n\r\n3,4\r\n';
+  const { headers, rows } = parseCsvText(csv);
+  assert.deepEqual(headers, ['a', 'b']);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].a, '1');
+  assert.equal(rows[1].b, '4');
+});
+

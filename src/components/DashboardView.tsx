@@ -22,6 +22,9 @@ import {
   type NextRentDueUrgency,
 } from '../utils/multiYearArrears';
 import { getObligationCategoryLabel } from '../utils/paymentReconciliation';
+import { diffDays } from '../utils/rentalEngine';
+import { rankPriorityActions, type PriorityAction } from '../utils/overviewPriority';
+import { OverviewPriorityActions, type DecisionChip } from './OverviewPriorityActions';
 import { StatusBadge } from './StatusBadge';
 import {
   ExportCsvButton,
@@ -321,6 +324,172 @@ export function DashboardView() {
     (n) => n.status === 'Failed' || n.status === 'Exhausted / Action Required'
   );
 
+  // --- Decision-first Overview band --------------------------------------------
+  const overdueAmount = useMemo(
+    () =>
+      computedObligations.reduce(
+        (sum, co) =>
+          co.dueDatePosition === 'Overdue' && co.amountOutstanding > 0
+            ? sum + co.amountOutstanding
+            : sum,
+        0
+      ),
+    [computedObligations]
+  );
+
+  const renewalsSoon = useMemo(
+    () => nextRentDueSchedule.filter((d) => d.urgency === 'Due Soon'),
+    [nextRentDueSchedule]
+  );
+  const renewalsSoonAmount = renewalsSoon.reduce((s, d) => s + d.expectedAmount, 0);
+
+  const priorityActions = useMemo<PriorityAction[]>(() => {
+    const list: PriorityAction[] = [];
+    const nameOf = (id: string) => formatTenantName(state.tenants.find((t) => t.id === id));
+    const unitCodeOf = (id: string) => {
+      const ag = state.agreements.find((a) => a.tenantId === id && a.status === 'Active');
+      const unit = ag ? state.units.find((u) => u.id === ag.unitId) : undefined;
+      return unit?.code || '—';
+    };
+
+    const overdueByTenant = new Map<
+      string,
+      { amount: number; maxDays: number; oldest: string }
+    >();
+    for (const co of computedObligations) {
+      if (co.dueDatePosition !== 'Overdue' || co.amountOutstanding <= 0) continue;
+      const cur =
+        overdueByTenant.get(co.obligation.tenantId) ||
+        { amount: 0, maxDays: 0, oldest: co.obligation.dueDate };
+      cur.amount += co.amountOutstanding;
+      cur.maxDays = Math.max(cur.maxDays, co.daysPastDue);
+      if (co.obligation.dueDate < cur.oldest) cur.oldest = co.obligation.dueDate;
+      overdueByTenant.set(co.obligation.tenantId, cur);
+    }
+    for (const [tid, v] of overdueByTenant) {
+      list.push({
+        id: `arrears-${tid}`,
+        kind: 'overdue-arrears',
+        tenantId: tid,
+        amount: v.amount,
+        ageDays: v.maxDays,
+        title: `Chase ${formatNaira(v.amount)} · ${unitCodeOf(tid)} — ${nameOf(tid)}`,
+        subtitle: `Overdue ${v.maxDays}d · oldest due ${formatDateShort(v.oldest)}`,
+        recommendedAction: 'message',
+      });
+    }
+
+    for (const ec of evaluatedCommitments) {
+      if (ec.effectiveStatus !== 'Breached') continue;
+      const deadline = ec.commitment.extendedUntilDate || ec.commitment.promisedDate;
+      const shortfall = Math.max(
+        0,
+        ec.commitment.promisedAmount - ec.amountPaidTowardsObligations
+      );
+      list.push({
+        id: `promise-${ec.commitment.id}`,
+        kind: 'breached-promise',
+        tenantId: ec.commitment.tenantId,
+        amount: shortfall,
+        ageDays: Math.max(0, diffDays(deadline, state.referenceDate)),
+        title: `Broken promise ${formatNaira(shortfall)} · ${nameOf(ec.commitment.tenantId)}`,
+        subtitle: `Promised ${formatNaira(ec.commitment.promisedAmount)} by ${formatDateShort(deadline)}`,
+        recommendedAction: 'message',
+      });
+    }
+
+    for (const r of effectiveReceipts) {
+      if (r.status !== 'Overdue') continue;
+      const slaDay = String(r.slaDeadlineAt).slice(0, 10);
+      list.push({
+        id: `receipt-${r.id}`,
+        kind: 'sla-receipt',
+        tenantId: r.tenantId,
+        amount: r.amount,
+        ageDays: Math.max(0, diffDays(slaDay, state.referenceDate)),
+        title: `Issue receipt ${formatNaira(r.amount)} · ${nameOf(r.tenantId)}`,
+        subtitle: `Receipt SLA passed ${formatDateShort(slaDay)}`,
+        recommendedAction: 'issue-receipt',
+      });
+    }
+
+    for (const d of renewalsSoon) {
+      list.push({
+        id: `renewal-${d.id}`,
+        kind: 'renewal-due',
+        tenantId: d.tenantId,
+        unitId: d.unitId,
+        amount: d.amountRemaining > 0 ? d.amountRemaining : d.expectedAmount,
+        ageDays: 0,
+        title: `Renewal due ${formatNaira(d.expectedAmount)} · ${d.unitCode} — ${d.tenantName}`,
+        subtitle: `Due ${formatDateShort(d.dueDate)} (${d.daysUntilDue}d) · ${d.source}`,
+        recommendedAction: 'review-renewal',
+      });
+    }
+
+    return rankPriorityActions(list, 6);
+  }, [
+    computedObligations,
+    evaluatedCommitments,
+    effectiveReceipts,
+    renewalsSoon,
+    state.tenants,
+    state.agreements,
+    state.units,
+    state.referenceDate,
+  ]);
+
+  const decisionChips: DecisionChip[] = [
+    {
+      id: 'overdue',
+      label: `Overdue · ${summaryMetrics.overdueTenantCount} tenant(s)`,
+      value: formatNaira(overdueAmount),
+      tone: overdueAmount > 0 ? 'danger' : 'success',
+      onClick: () => setSelectedFilter('Overdue'),
+    },
+    {
+      id: 'sla',
+      label: 'Receipts breaching SLA',
+      value: String(summaryMetrics.overdueReceiptCount),
+      tone: summaryMetrics.overdueReceiptCount > 0 ? 'danger' : 'success',
+      onClick: () => setActiveTab('receipts'),
+    },
+    {
+      id: 'promises',
+      label: 'Broken promises',
+      value: String(summaryMetrics.breachedCommitmentCount),
+      tone: summaryMetrics.breachedCommitmentCount > 0 ? 'warning' : 'success',
+      onClick: () => setSelectedFilter('Promise Pending/Breached'),
+    },
+    {
+      id: 'renewals',
+      label: `Renewals ≤30d · ${renewalsSoon.length}`,
+      value: formatNaira(renewalsSoonAmount),
+      tone: 'neutral',
+      onClick: () => setDueUrgencyFilter('Due Soon'),
+    },
+  ];
+
+  const handlePriorityAction = (a: PriorityAction) => {
+    switch (a.recommendedAction) {
+      case 'message':
+        if (a.tenantId) handleOpenDebtorComposer(a.tenantId);
+        break;
+      case 'issue-receipt':
+        setActiveTab('receipts');
+        break;
+      case 'record-payment':
+        if (a.tenantId) {
+          setPreselectedTenantForPayment(a.tenantId);
+          setOpenRecordPaymentModal(true);
+        }
+        break;
+      case 'review-renewal':
+        if (a.tenantId) setSelectedTenantIdForDrawer(a.tenantId);
+        break;
+    }
+  };
+
   const maxAgeingAmount = Math.max(1, ...ageingSummary.map((a) => a.amount));
   const maxMonthlyCollected = Math.max(1, ...monthlySeries.map((m) => m.amount));
   const maxTenantOwed = Math.max(
@@ -438,6 +607,15 @@ export function DashboardView() {
           <span>Grace period {state.settings.gracePeriodDays}d</span>
         </div>
       </div>
+
+      {/* Decision-first band: what needs action now */}
+      <OverviewPriorityActions
+        title="Priority actions"
+        chips={decisionChips}
+        actions={priorityActions}
+        onAction={handlePriorityAction}
+        emptyMessage="No overdue arrears, SLA-breaching receipts, broken promises or imminent renewals — you’re current."
+      />
 
       {/* Primary KPI Grid */}
       <section

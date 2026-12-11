@@ -56,6 +56,14 @@ export function IntegrationProvider({ children }: { children: React.ReactNode })
     void testConnection();
   }, [refreshStatus]);
 
+  // Integration status requires a verified caller, so re-fetch once the user is
+  // authenticated (the initial mount call runs before sign-in and returns 401).
+  useEffect(() => {
+    if (authReady && gmailUser) {
+      void refreshStatus();
+    }
+  }, [authReady, gmailUser, refreshStatus]);
+
   useEffect(() => {
     const unsub = initGmailAuth((user, token) => {
       setGmailUser(user);

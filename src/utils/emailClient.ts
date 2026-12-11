@@ -1,5 +1,25 @@
+import { auth } from '../lib/firebase';
 import { buildMailtoHref, buildRfc2822MimeEmail } from './messaging';
 import type { GoogleCalendarEventPayload, SyncedCalendarEvent } from './googleCalendar';
+
+/**
+ * Builds request headers carrying the caller's Firebase ID token so the server can
+ * verify identity and authorize the use of shared server credentials (Gemini / SMS /
+ * SMTP). Returns the base headers unchanged when no user is signed in; the server
+ * then fails closed with 401, which callers already surface as an error.
+ */
+async function authHeaders(
+  base: Record<string, string> = {}
+): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) return base;
+  try {
+    const token = await user.getIdToken();
+    return { ...base, Authorization: `Bearer ${token}` };
+  } catch {
+    return base;
+  }
+}
 
 export interface ServerIntegrationStatus {
   aiConfigured: boolean;
@@ -56,14 +76,16 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
 }
 
 export async function fetchIntegrationStatus(): Promise<ServerIntegrationStatus> {
-  const res = await fetch('/api/integrations/status');
+  const res = await fetch('/api/integrations/status', {
+    headers: await authHeaders(),
+  });
   return parseJsonOrThrow<ServerIntegrationStatus>(res);
 }
 
 export async function generateAiMessageDraft(payload: AiDraftRequest): Promise<AiDraftResponse> {
   const res = await fetch('/api/ai/draft-message', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow<AiDraftResponse>(res);
@@ -77,7 +99,7 @@ export async function fetchAiFollowUpSuggestions(payload: {
 }): Promise<{ suggestions: AiFollowUpSuggestion[] }> {
   const res = await fetch('/api/ai/suggest-followups', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow<{ suggestions: AiFollowUpSuggestion[] }>(res);
@@ -99,7 +121,10 @@ export async function sendEmailViaGmail(
 }
 
 export async function verifyServerSmtp(): Promise<{ ok: boolean; host?: string; from?: string; error?: string }> {
-  const res = await fetch('/api/integrations/smtp/verify', { method: 'POST' });
+  const res = await fetch('/api/integrations/smtp/verify', {
+    method: 'POST',
+    headers: await authHeaders(),
+  });
   const data = (await res.json().catch(() => ({}))) as {
     ok: boolean;
     host?: string;
@@ -120,7 +145,7 @@ export async function sendEmailViaSmtp(payload: {
 }): Promise<{ ok: boolean; provider: 'SMTP'; messageId?: string }> {
   const res = await fetch('/api/integrations/smtp/send', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow(res);
@@ -144,7 +169,7 @@ export async function sendSmsViaGateway(payload: {
 }> {
   const res = await fetch('/api/integrations/sms/send', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow(res);
@@ -157,7 +182,9 @@ export async function fetchBulkSmsBalance(): Promise<{
   msg?: string;
   error?: string;
 }> {
-  const res = await fetch('/api/integrations/sms/balance');
+  const res = await fetch('/api/integrations/sms/balance', {
+    headers: await authHeaders(),
+  });
   const data = (await res.json().catch(() => ({}))) as {
     ok: boolean;
     configured?: boolean;
@@ -186,7 +213,7 @@ export async function fetchBulkSmsDeliveryReport(params: {
 }> {
   const res = await fetch('/api/integrations/sms/report', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
   return parseJsonOrThrow(res);

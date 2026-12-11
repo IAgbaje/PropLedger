@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import {
   buildBulkSmsBalanceRequest,
   buildBulkSmsReportRequest,
@@ -16,12 +18,119 @@ import {
   mapBulkSmsResponseStatus,
   resolveBulkSmsConfig,
 } from './src/utils/bulksmslive';
+import {
+  authenticateRequest,
+  buildSecurityHeaders,
+  createWindowedCounter,
+  dayBucket,
+  evaluateRateLimit,
+  type TokenVerifier,
+  type VerifiedIdentity,
+} from './src/utils/apiGuards';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SMS_DAILY_CAP = Math.max(1, Number(process.env.SMS_DAILY_CAP) || 300);
+
+// Request type carrying the authenticated caller once requireVerifiedUser runs.
+interface AuthedRequest extends Request {
+  authUser?: VerifiedIdentity;
+}
+
+// --- Firebase Admin: identity verification (fails closed) -----------------------
+// verifyIdToken checks the token signature, audience (project), issuer and expiry
+// against Google's public keys. On Cloud Run, Application Default Credentials and
+// the project id are provided automatically. Locally, set GOOGLE_APPLICATION_
+// CREDENTIALS (and FIREBASE_PROJECT_ID) to exercise the integration endpoints.
+let adminAuthInstance: ReturnType<typeof getAuth> | null = null;
+let adminInitFailed = false;
+
+function resolveProjectId(): string | undefined {
+  const fromEnv =
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    process.env.GCLOUD_PROJECT;
+  if (fromEnv) return fromEnv;
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    return parsed.projectId;
+  } catch {
+    return undefined;
+  }
+}
+
+function getAdminAuth(): ReturnType<typeof getAuth> | null {
+  if (adminAuthInstance) return adminAuthInstance;
+  if (adminInitFailed) return null;
+  try {
+    const projectId = resolveProjectId();
+    const app = getApps().length
+      ? getApps()[0]
+      : initializeApp({ credential: applicationDefault(), projectId });
+    adminAuthInstance = getAuth(app);
+    return adminAuthInstance;
+  } catch (err) {
+    adminInitFailed = true;
+    console.error('Firebase Admin initialization failed; API integrations are disabled:', err);
+    return null;
+  }
+}
+
+const verifyFirebaseIdToken: TokenVerifier = async (token) => {
+  const auth = getAdminAuth();
+  if (!auth) throw new Error('Identity verification is unavailable on this server.');
+  const decoded = await auth.verifyIdToken(token);
+  return {
+    uid: decoded.uid,
+    email: typeof decoded.email === 'string' ? decoded.email : null,
+    emailVerified: Boolean(decoded.email_verified),
+  };
+};
+
+// --- Middleware: authentication, rate limiting, spend cap, headers --------------
+async function requireVerifiedUser(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const result = await authenticateRequest(req.headers.authorization, verifyFirebaseIdToken);
+  if (!result.ok || !result.identity) {
+    res.status(result.status).json({ error: result.error, needsReauth: result.needsReauth });
+    return;
+  }
+  req.authUser = result.identity;
+  next();
+}
+
+const apiRateCounter = createWindowedCounter();
+const smsSpendCounter = createWindowedCounter();
+
+function rateLimit(opts: { windowMs: number; max: number; bucket: string }) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    const id = req.authUser?.uid || req.ip || 'anonymous';
+    const decision = evaluateRateLimit(apiRateCounter, `${opts.bucket}:${id}`, Date.now(), opts);
+    res.setHeader('X-RateLimit-Remaining', String(decision.remaining));
+    if (!decision.allowed) {
+      res.setHeader('Retry-After', String(decision.retryAfterSeconds));
+      res.status(429).json({ error: 'Rate limit exceeded. Please slow down and retry shortly.' });
+      return;
+    }
+    next();
+  };
+}
+
+function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
+  const headers = buildSecurityHeaders({ isProduction: IS_PRODUCTION });
+  for (const [name, value] of Object.entries(headers)) {
+    res.setHeader(name, value);
+  }
+  next();
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -91,26 +200,52 @@ function buildRfc2822MimeEmail(params: {
   return `${headers.join('\r\n')}\r\n\r\n${bodyB64}`;
 }
 
-function extractErrorDetails(err: unknown): { status: number; message: string } {
-  if (err && typeof err === 'object') {
-    const anyErr = err as { status?: number; code?: number | string; message?: string };
-    const status =
-      typeof anyErr.status === 'number' && anyErr.status >= 400 && anyErr.status < 600
-        ? anyErr.status
-        : 500;
-    const message = anyErr.message || 'Upstream service request failed.';
-    return { status, message };
+// Maps a caught exception to a safe { status, message } for the client.
+// The raw error can carry internal detail (upstream URLs with query params,
+// Node socket errors exposing hosts/IPs, stack-like text), so we log the full
+// error server-side for debugging but only return a generic, status-appropriate
+// message to the browser. Deliberate user-facing validation errors are returned
+// directly at the call sites with hardcoded strings and never pass through here.
+function clientSafeMessageForStatus(status: number): string {
+  if (status === 401 || status === 403) {
+    return 'Authentication with the upstream service failed. Please reconnect and try again.';
   }
-  return { status: 500, message: String(err || 'Unknown server error') };
+  if (status === 429) {
+    return 'The upstream service is rate-limiting requests. Please wait a moment and retry.';
+  }
+  if (status >= 400 && status < 500) {
+    return 'The upstream service rejected the request. Please check the details and try again.';
+  }
+  return 'The upstream service is temporarily unavailable. Please try again shortly.';
+}
+
+function extractErrorDetails(err: unknown, context = 'request'): { status: number; message: string } {
+  let status = 500;
+  if (err && typeof err === 'object') {
+    const anyErr = err as { status?: number; message?: string };
+    if (typeof anyErr.status === 'number' && anyErr.status >= 400 && anyErr.status < 600) {
+      status = anyErr.status;
+    }
+  }
+  // Full detail to the server log only; never to the client.
+  console.error(`[integration] ${context} failed:`, err);
+  return { status, message: clientSafeMessageForStatus(status) };
 }
 
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+  app.set('trust proxy', true); // Cloud Run terminates TLS upstream; needed for correct req.ip
+  app.use(securityHeaders);
   app.use(express.json({ limit: '2mb' }));
 
-  // Integration readiness status (never exposes secrets)
-  app.get('/api/integrations/status', (_req: Request, res: Response) => {
+  // Integration readiness status (never exposes secrets; requires a verified caller
+  // because it discloses the configured SMTP host/sender).
+  app.get(
+    '/api/integrations/status',
+    requireVerifiedUser,
+    rateLimit({ windowMs: 60_000, max: 60, bucket: 'status' }),
+    (_req: Request, res: Response) => {
     const smtp = getSmtpConfig();
     const smsWebhook = getSmsWebhookConfig();
     const bulkSms = resolveBulkSmsConfig(process.env);
@@ -135,7 +270,11 @@ async function startServer() {
   });
 
   // Gemini AI: Draft or Polish SMS & Email message
-  app.post('/api/ai/draft-message', async (req: Request, res: Response) => {
+  app.post(
+    '/api/ai/draft-message',
+    requireVerifiedUser,
+    rateLimit({ windowMs: 5 * 60_000, max: 30, bucket: 'ai' }),
+    async (req: Request, res: Response) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -235,7 +374,11 @@ Recipient context: ${JSON.stringify(recipientContext)}`;
   });
 
   // Gemini AI: Suggest prioritized follow-ups from live property ledger
-  app.post('/api/ai/suggest-followups', async (req: Request, res: Response) => {
+  app.post(
+    '/api/ai/suggest-followups',
+    requireVerifiedUser,
+    rateLimit({ windowMs: 5 * 60_000, max: 30, bucket: 'ai' }),
+    async (req: Request, res: Response) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -376,7 +519,11 @@ Return actionable, ready-to-review message drafts referencing only the IDs and f
   });
 
   // Server SMTP verify
-  app.post('/api/integrations/smtp/verify', async (_req: Request, res: Response) => {
+  app.post(
+    '/api/integrations/smtp/verify',
+    requireVerifiedUser,
+    rateLimit({ windowMs: 60_000, max: 20, bucket: 'smtp-verify' }),
+    async (_req: Request, res: Response) => {
     const smtp = getSmtpConfig();
     if (!smtp.configured) {
       res.status(400).json({
@@ -406,7 +553,11 @@ Return actionable, ready-to-review message drafts referencing only the IDs and f
   });
 
   // Server SMTP send (supports automated background & scheduled dispatch)
-  app.post('/api/integrations/smtp/send', async (req: Request, res: Response) => {
+  app.post(
+    '/api/integrations/smtp/send',
+    requireVerifiedUser,
+    rateLimit({ windowMs: 5 * 60_000, max: 60, bucket: 'smtp-send' }),
+    async (req: Request, res: Response) => {
     const smtp = getSmtpConfig();
     if (!smtp.configured) {
       res.status(503).json({
@@ -453,10 +604,26 @@ Return actionable, ready-to-review message drafts referencing only the IDs and f
   });
 
   // SMS Dispatch: BulkSMSLive HTTP API v2.0 (primary) -> Webhook fallback -> Ledger mode
-  app.post('/api/integrations/sms/send', async (req: Request, res: Response) => {
+  app.post(
+    '/api/integrations/sms/send',
+    requireVerifiedUser,
+    rateLimit({ windowMs: 5 * 60_000, max: 60, bucket: 'sms-send' }),
+    async (req: AuthedRequest, res: Response) => {
     const { to, message, reference, sender, sendtime } = req.body ?? {};
     if (!to || typeof to !== 'string' || !message || typeof message !== 'string') {
       res.status(400).json({ error: 'Valid recipient phone ("to") and "message" are required.' });
+      return;
+    }
+
+    // Per-workspace daily spend cap: a hard backstop against a drained SMS wallet,
+    // independent of the per-request rate limit. Counts only real provider sends.
+    const uid = req.authUser?.uid || 'anonymous';
+    const spendKey = `sms:${uid}:${dayBucket(Date.now())}`;
+    if (smsSpendCounter.count(spendKey, Date.now(), DAY_MS) >= SMS_DAILY_CAP) {
+      res.status(429).json({
+        error: `Daily SMS limit (${SMS_DAILY_CAP}) reached for this workspace. Adjust SMS_DAILY_CAP or retry tomorrow.`,
+        code: 'SMS_DAILY_CAP_REACHED',
+      });
       return;
     }
 
@@ -492,6 +659,7 @@ Return actionable, ready-to-review message drafts referencing only the IDs and f
         }
 
         const msgidRaw = payload.msgid ?? payload.Msgid ?? payload.messageId ?? payload.id;
+        smsSpendCounter.record(spendKey, Date.now(), DAY_MS);
         res.json({
           ok: true,
           gatewayConfigured: true,
@@ -555,6 +723,7 @@ Return actionable, ready-to-review message drafts referencing only the IDs and f
         return;
       }
 
+      smsSpendCounter.record(spendKey, Date.now(), DAY_MS);
       res.json({
         ok: true,
         gatewayConfigured: true,
@@ -568,7 +737,11 @@ Return actionable, ready-to-review message drafts referencing only the IDs and f
   });
 
   // BulkSMSLive Credit Balance check
-  app.get('/api/integrations/sms/balance', async (_req: Request, res: Response) => {
+  app.get(
+    '/api/integrations/sms/balance',
+    requireVerifiedUser,
+    rateLimit({ windowMs: 60_000, max: 30, bucket: 'sms-balance' }),
+    async (_req: Request, res: Response) => {
     const bulkSms = resolveBulkSmsConfig(process.env);
     if (!bulkSms.configured) {
       res.status(400).json({
@@ -606,7 +779,11 @@ Return actionable, ready-to-review message drafts referencing only the IDs and f
   });
 
   // BulkSMSLive Delivery Report (DLR) check
-  app.post('/api/integrations/sms/report', async (req: Request, res: Response) => {
+  app.post(
+    '/api/integrations/sms/report',
+    requireVerifiedUser,
+    rateLimit({ windowMs: 60_000, max: 30, bucket: 'sms-report' }),
+    async (req: Request, res: Response) => {
     const bulkSms = resolveBulkSmsConfig(process.env);
     if (!bulkSms.configured) {
       res.status(400).json({
