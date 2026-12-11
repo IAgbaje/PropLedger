@@ -200,17 +200,36 @@ function buildRfc2822MimeEmail(params: {
   return `${headers.join('\r\n')}\r\n\r\n${bodyB64}`;
 }
 
-function extractErrorDetails(err: unknown): { status: number; message: string } {
-  if (err && typeof err === 'object') {
-    const anyErr = err as { status?: number; code?: number | string; message?: string };
-    const status =
-      typeof anyErr.status === 'number' && anyErr.status >= 400 && anyErr.status < 600
-        ? anyErr.status
-        : 500;
-    const message = anyErr.message || 'Upstream service request failed.';
-    return { status, message };
+// Maps a caught exception to a safe { status, message } for the client.
+// The raw error can carry internal detail (upstream URLs with query params,
+// Node socket errors exposing hosts/IPs, stack-like text), so we log the full
+// error server-side for debugging but only return a generic, status-appropriate
+// message to the browser. Deliberate user-facing validation errors are returned
+// directly at the call sites with hardcoded strings and never pass through here.
+function clientSafeMessageForStatus(status: number): string {
+  if (status === 401 || status === 403) {
+    return 'Authentication with the upstream service failed. Please reconnect and try again.';
   }
-  return { status: 500, message: String(err || 'Unknown server error') };
+  if (status === 429) {
+    return 'The upstream service is rate-limiting requests. Please wait a moment and retry.';
+  }
+  if (status >= 400 && status < 500) {
+    return 'The upstream service rejected the request. Please check the details and try again.';
+  }
+  return 'The upstream service is temporarily unavailable. Please try again shortly.';
+}
+
+function extractErrorDetails(err: unknown, context = 'request'): { status: number; message: string } {
+  let status = 500;
+  if (err && typeof err === 'object') {
+    const anyErr = err as { status?: number; message?: string };
+    if (typeof anyErr.status === 'number' && anyErr.status >= 400 && anyErr.status < 600) {
+      status = anyErr.status;
+    }
+  }
+  // Full detail to the server log only; never to the client.
+  console.error(`[integration] ${context} failed:`, err);
+  return { status, message: clientSafeMessageForStatus(status) };
 }
 
 async function startServer() {
