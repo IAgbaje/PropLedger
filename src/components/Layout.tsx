@@ -12,6 +12,7 @@ import {
   MessageSquareText,
   Moon,
   Plus,
+  RefreshCw,
   Scale,
   Settings,
   Sun,
@@ -48,6 +49,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
     dueScheduledNotifications,
     setOpenRecordPaymentModal,
     setPreselectedTenantForPayment,
+    cloudSyncError,
+    isRetryingCloudSync,
+    clearCloudSyncError,
+    retryCloudSync,
   } = useRentalStore();
   const { gmailUser, disconnectGmail } = useIntegrations();
 
@@ -434,6 +439,57 @@ export function Layout({ children }: { children: React.ReactNode }) {
             isReadOnlyViewer ? 'pb-10 lg:py-8' : 'pb-24 lg:py-8'
           } max-w-[1440px] w-full mx-auto`}
         >
+          {cloudSyncError && (
+            <div
+              role="alert"
+              className="mb-5 p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              style={{
+                backgroundColor: 'var(--status-warning-bg)',
+                borderColor: 'color-mix(in srgb, var(--status-warning-ink) 30%, transparent)',
+                color: 'var(--status-warning-ink)',
+              }}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-[0.875rem] font-semibold">
+                    Cloud sync needs attention
+                  </p>
+                  <p className="text-[0.8125rem] opacity-90">
+                    {cloudSyncError.message}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!isReadOnlyViewer && cloudSyncError.isPermissionError && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('settings')}
+                    className="hig-btn-secondary !min-h-[36px] !px-3 !text-[0.8125rem]"
+                  >
+                    Account Settings
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isRetryingCloudSync}
+                  onClick={() => void retryCloudSync()}
+                  className="hig-btn-primary !min-h-[36px] !px-3 !text-[0.8125rem] inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRetryingCloudSync ? 'animate-spin' : ''}`} />
+                  <span>{isRetryingCloudSync ? 'Syncing…' : 'Retry Sync'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={clearCloudSyncError}
+                  aria-label="Dismiss cloud sync warning"
+                  className="hig-touch-icon !min-h-[36px] !min-w-[36px]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
           {children}
         </main>
       </div>

@@ -653,7 +653,7 @@ service cloud.firestore {
           incoming().id == existing().id &&
           incoming().systemRef == existing().systemRef &&
           incoming().dateRecorded == existing().dateRecorded &&
-          (existing().status != 'Reversed' || isAdmin()) &&
+          ((existing().status != 'Reversed' || incoming().status == 'Confirmed') || isAdmin()) &&
           (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['unitId', 'tenantId', 'agreementId', 'amount', 'dateReceived', 'timeReceived', 'method', 'bankReference', 'allocations', 'unappliedAmount', 'rentYearCovered', 'notes', 'duplicateFlag', 'lastEditedAt', 'status', 'reversalReason', 'reversedAt', 'viewerEmails', 'syncedAt']));
         allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(paymentId) && (isWorkspaceOwner(workspaceId) || isAdmin());
       }

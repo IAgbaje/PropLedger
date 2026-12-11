@@ -79,7 +79,10 @@ import {
 } from '../utils/portfolioEdits';
 import {
   applyCreateCycleObligation,
+  applyPaymentDelete,
   applyPaymentEdit,
+  applyPaymentReversal,
+  applyRestoreReversedPayment,
   deriveRentYearLabel,
   doesObligationMatchCycle,
   normalizeTimeReceived,
@@ -87,6 +90,7 @@ import {
   type CreateCycleObligationPayload,
   type PaymentEditPayload,
 } from '../utils/paymentReconciliation';
+import { formatCloudSyncError, type CloudSyncErrorSummary } from '../lib/firestoreError';
 import {
   parseWorkspaceUrlParams,
   resolveViewerAccessDecision,
@@ -198,6 +202,10 @@ interface RentalContextValue {
   setViewerPreviewMode: (enabled: boolean) => void;
   isReadOnlyViewer: boolean;
   viewerSummary: ViewerPortfolioSummary;
+  cloudSyncError: CloudSyncErrorSummary | null;
+  isRetryingCloudSync: boolean;
+  clearCloudSyncError: () => void;
+  retryCloudSync: () => Promise<void>;
   computedObligations: ComputedObligation[];
   effectiveReceipts: ReceiptRequest[];
   evaluatedCommitments: EvaluatedCommitment[];
@@ -337,6 +345,16 @@ interface RentalContextValue {
     payload: CreateCycleObligationPayload
   ) => { ok: boolean; error?: string; createdObligationIds?: string[]; rentObligationId?: string };
   reversePayment: (paymentId: string, reason: string) => { ok: boolean; error?: string };
+  restorePayment: (
+    paymentId: string,
+    reason?: string
+  ) => {
+    ok: boolean;
+    error?: string;
+    duplicateWarning?: boolean;
+    capacityAdjustedWarning?: string;
+  };
+  deletePayment: (paymentId: string, reason?: string) => { ok: boolean; error?: string };
   acknowledgeReceipt: (receiptId: string, note: string) => void;
   issueReceipt: (
     receiptId: string,
@@ -509,7 +527,9 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   const [calendarSyncOpen, setCalendarSyncOpen] = useState(false);
   const [calendarSyncTenantId, setCalendarSyncTenantId] = useState<string | null>(null);
   const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
-  const [firestoreError, setFirestoreError] = useState<Error | null>(null);
+  const [cloudSyncError, setCloudSyncError] = useState<CloudSyncErrorSummary | null>(null);
+  const [isRetryingCloudSync, setIsRetryingCloudSync] = useState(false);
+  const [hydrationRetryTick, setHydrationRetryTick] = useState(0);
   const dispatchingIdsRef = useRef<Set<string>>(new Set());
 
   const stateRef = useRef<RentalAppState>(state);
@@ -518,11 +538,12 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   const hydratedKeyRef = useRef<string | null>(null);
   const isHydratingCloudRef = useRef<boolean>(false);
   const lastSyncedStateRef = useRef<RentalAppState | null>(null);
+  const lastCommittedCloudStateRef = useRef<RentalAppState | null>(null);
   const syncChainRef = useRef<Promise<void>>(Promise.resolve());
 
-  if (firestoreError) {
-    throw firestoreError;
-  }
+  const clearCloudSyncError = useCallback(() => {
+    setCloudSyncError(null);
+  }, []);
 
   const READ_ONLY_ERROR = 'Read-only view: administrative edits are disabled.';
 
@@ -733,6 +754,8 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
           hydratedUidRef.current = userId;
           hydratedKeyRef.current = hydrationKey;
           lastSyncedStateRef.current = stateRef.current;
+          lastCommittedCloudStateRef.current = stateRef.current;
+          setCloudSyncError(null);
         } else {
           const cloudState = await loadWorkspaceFromFirestore(userId);
           if (cancelled) return;
@@ -741,19 +764,23 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
           if (cloudState) {
             isHydratingCloudRef.current = true;
             lastSyncedStateRef.current = cloudState;
+            lastCommittedCloudStateRef.current = cloudState;
+            setCloudSyncError(null);
             setState(cloudState);
             void ensureViewerProjectionSynced(userId, cloudState).catch((err) => {
               if (!cancelled) {
-                setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+                setCloudSyncError(formatCloudSyncError(err));
               }
             });
           } else {
             lastSyncedStateRef.current = stateRef.current;
+            lastCommittedCloudStateRef.current = stateRef.current;
+            setCloudSyncError(null);
           }
         }
       } catch (err) {
         if (!cancelled) {
-          setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+          setCloudSyncError(formatCloudSyncError(err));
         }
       }
     })();
@@ -761,7 +788,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, gmailUser, requestedSharedWorkspaceId, forceOwnWorkspace]);
+  }, [authReady, gmailUser, requestedSharedWorkspaceId, forceOwnWorkspace, hydrationRetryTick]);
 
   // Incremental delta sync to Firestore on local mutations (strictly admin only)
   useEffect(() => {
@@ -784,13 +811,46 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     if (prevSynced === state) return;
     lastSyncedStateRef.current = state;
     const targetUid = gmailUser.uid;
+    const baselineState = lastCommittedCloudStateRef.current ?? prevSynced;
 
     syncChainRef.current = syncChainRef.current
-      .then(() => syncWorkspaceDeltaToFirestore(targetUid, prevSynced, state))
+      .then(() => syncWorkspaceDeltaToFirestore(targetUid, baselineState, state))
+      .then(() => {
+        lastCommittedCloudStateRef.current = state;
+        setCloudSyncError(null);
+      })
       .catch((err) => {
-        setFirestoreError(err instanceof Error ? err : new Error(String(err)));
+        setCloudSyncError(formatCloudSyncError(err));
       });
   }, [state, authReady, gmailUser, workspaceRole]);
+
+  const retryCloudSync = useCallback(async () => {
+    if (!authReady || !gmailUser || !gmailUser.emailVerified) {
+      setCloudSyncError(null);
+      return;
+    }
+    setIsRetryingCloudSync(true);
+    try {
+      if (hydratedUidRef.current !== gmailUser.uid || !lastCommittedCloudStateRef.current) {
+        hydratedKeyRef.current = null;
+        setCloudSyncError(null);
+        setHydrationRetryTick((n) => n + 1);
+        return;
+      }
+      const targetUid = gmailUser.uid;
+      const committedBaseline = lastCommittedCloudStateRef.current;
+      const latestState = stateRef.current;
+      await syncChainRef.current;
+      await syncWorkspaceDeltaToFirestore(targetUid, committedBaseline, latestState);
+      lastCommittedCloudStateRef.current = latestState;
+      lastSyncedStateRef.current = latestState;
+      setCloudSyncError(null);
+    } catch (err) {
+      setCloudSyncError(formatCloudSyncError(err));
+    } finally {
+      setIsRetryingCloudSync(false);
+    }
+  }, [authReady, gmailUser]);
 
   // Periodic tick to evaluate scheduled Email/SMS queue
   useEffect(() => {
@@ -1756,6 +1816,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     if (!res.ok) {
       return { ok: false, error: res.error };
     }
+    stateRef.current = res.nextState;
     setState(res.nextState);
     return { ok: true, duplicateWarning: res.duplicateWarning };
   };
@@ -1766,6 +1827,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
     if (!res.ok) {
       return { ok: false, error: res.error };
     }
+    stateRef.current = res.nextState;
     setState(res.nextState);
     return {
       ok: true,
@@ -1776,97 +1838,41 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
 
   const reversePayment: RentalContextValue['reversePayment'] = (paymentId, reason) => {
     if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
-    if (!reason.trim()) {
-      return { ok: false, error: 'A reversal reason is required for the audit log.' };
+    const res = applyPaymentReversal(stateRef.current, paymentId, reason, uid);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
     }
-    const target = state.payments.find((p) => p.id === paymentId);
-    if (!target) return { ok: false, error: 'Payment not found.' };
-    if (target.status === 'Reversed') return { ok: false, error: 'Payment is already reversed.' };
+    stateRef.current = res.nextState;
+    setState(res.nextState);
+    return { ok: true };
+  };
 
-    const tenant = state.tenants.find((t) => t.id === target.tenantId);
-    const relatedComm = state.commissions.find(
-      (c) => c.paymentId === paymentId && !c.isReversalAdjustment
-    );
-    const relatedReceipt = state.receiptRequests.find((r) => r.paymentId === paymentId);
-    const issuer = state.contacts.find((c) => c.id === relatedReceipt?.issuerContactId);
-
-    const reversalCommission: CommissionRecord[] = relatedComm
-      ? [
-          {
-            id: uid('comm'),
-            paymentId,
-            agreementId: target.agreementId,
-            tenantId: target.tenantId,
-            ratePercent: relatedComm.ratePercent,
-            eligibleRentCollected: -relatedComm.eligibleRentCollected,
-            accruedAmount: -relatedComm.accruedAmount,
-            createdAt: new Date().toISOString(),
-            isReversalAdjustment: true,
-            note: `Reversal adjustment for ${target.systemRef}: ${reason}`,
-          },
-        ]
-      : [];
-
-    const correctionNotifs: NotificationRecord[] = [];
-    if (
-      relatedReceipt &&
-      issuer &&
-      (issuer.email?.trim() || issuer.phone?.trim()) &&
-      !state.settings.globalNotificationsPaused
-    ) {
-      const hasEmail = Boolean(issuer.email?.trim());
-      correctionNotifs.push({
-        id: uid('ntf'),
-        eventId: uid('evt-corr'),
-        eventType: 'Receipt Correction / Cancellation',
-        relatedRecordId: relatedReceipt.id,
-        recipientName: issuer.name,
-        recipientRole: 'Receipt Issuer',
-        recipientContact: (hasEmail ? issuer.email : issuer.phone).trim(),
-        channel: hasEmail ? 'Email' : 'SMS',
-        status: 'Sent',
-        subject: `URGENT: Payment Reversed — Cancel/Correct Receipt for ${target.systemRef}`,
-        messageBody: `Dear ${issuer.name.split(' ')[0]},\n\nPayment ${target.systemRef} (₦${target.amount.toLocaleString()}) for ${tenant?.firstName} ${tenant?.lastName} has been reversed. Reason: ${reason}. Please cancel or hold any receipt issuance.\n\nRegards,\n${state.property.name}`,
-        scheduledAt: new Date().toISOString(),
-        attemptedAt: new Date().toISOString(),
-        retryCount: 0,
-      });
+  const restorePayment: RentalContextValue['restorePayment'] = (paymentId, reason = '') => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
+    const res = applyRestoreReversedPayment(stateRef.current, paymentId, reason, uid);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
     }
+    stateRef.current = res.nextState;
+    setState(res.nextState);
+    return {
+      ok: true,
+      duplicateWarning: res.duplicateWarning,
+      capacityAdjustedWarning: res.capacityAdjustedWarning,
+    };
+  };
 
-    setState((prev) => ({
-      ...prev,
-      payments: prev.payments.map((p) =>
-        p.id === paymentId
-          ? {
-              ...p,
-              status: 'Reversed',
-              reversalReason: reason.trim(),
-              reversedAt: new Date().toISOString(),
-            }
-          : p
-      ),
-      receiptRequests: prev.receiptRequests.map((r) =>
-        r.paymentId === paymentId ? { ...r, status: 'Correction Required' } : r
-      ),
-      commissions: [...reversalCommission, ...prev.commissions],
-      notifications: [...correctionNotifs, ...prev.notifications],
-      auditLogs: [
-        makeAudit(
-          prev.property.managerName,
-          'Payment',
-          paymentId,
-          'Payment Reversed',
-          `Reversed ${target.systemRef} (₦${target.amount.toLocaleString()}). Obligation balances and lawyer commission recalculated.`,
-          {
-            previousValue: 'Confirmed',
-            newValue: 'Reversed',
-            reason: reason.trim(),
-          }
-        ),
-        ...prev.auditLogs,
-      ],
-    }));
-
+  const deletePayment: RentalContextValue['deletePayment'] = (paymentId, reason = '') => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
+    const res = applyPaymentDelete(stateRef.current, paymentId, reason, uid);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    if (editingPaymentId === paymentId) {
+      setEditingPaymentId(null);
+    }
+    stateRef.current = res.nextState;
+    setState(res.nextState);
     return { ok: true };
   };
 
@@ -3255,6 +3261,10 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
         setViewerPreviewMode,
         isReadOnlyViewer,
         viewerSummary,
+        cloudSyncError,
+        isRetryingCloudSync,
+        clearCloudSyncError,
+        retryCloudSync,
         computedObligations,
         effectiveReceipts,
         evaluatedCommitments,
@@ -3301,6 +3311,8 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
         editPayment,
         createCycleObligation,
         reversePayment,
+        restorePayment,
+        deletePayment,
         acknowledgeReceipt,
         issueReceipt,
         cancelReceipt,

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Pencil, RotateCcw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Pencil, RotateCcw, Trash2, Undo2, X } from 'lucide-react';
 import { useRentalStore } from '../context/RentalStore';
 import { exportFilteredCsv } from '../utils/csvExport';
 import { formatDateShort, formatNaira, formatPaymentTimestamp, formatTenantName } from '../utils/format';
@@ -8,6 +8,7 @@ import {
   getObligationCategoryLabel,
   getObligationTranches,
 } from '../utils/paymentReconciliation';
+import { DeletePaymentConfirmModal, ReversePaymentModal } from './PaymentLifecycleModals';
 import { StatusBadge } from './StatusBadge';
 import { ExportCsvButton, SearchInput } from './TableToolbarControls';
 
@@ -21,15 +22,18 @@ export function PaymentsView() {
     setPreselectedObligationIdForPayment,
     setSelectedTenantIdForDrawer,
     setEditingPaymentId,
-    reversePayment,
+    restorePayment,
   } = useRentalStore();
 
   const [statusFilter, setStatusFilter] = useState<'All' | 'Confirmed' | 'Reversed' | 'Duplicate'>('All');
   const [yearFilter, setYearFilter] = useState<string>('All');
   const [search, setSearch] = useState('');
   const [reversingPaymentId, setReversingPaymentId] = useState<string | null>(null);
-  const [reversalReason, setReversalReason] = useState('');
-  const [reversalError, setReversalError] = useState('');
+  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    tone: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
 
   const availableYears = useMemo(() => {
     const years = new Set<string>();
@@ -128,17 +132,26 @@ export function PaymentsView() {
     .filter((p) => p.status === 'Confirmed')
     .reduce((s, p) => s + p.amount, 0);
 
-  const handleConfirmReversal = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reversingPaymentId) return;
-    const res = reversePayment(reversingPaymentId, reversalReason);
+  const handleRestorePayment = (paymentId: string, systemRef: string) => {
+    const res = restorePayment(paymentId, 'Reversal undone from Payments & Allocations Ledger');
     if (!res.ok) {
-      setReversalError(res.error || 'Unable to reverse payment.');
+      setActionFeedback({
+        tone: 'error',
+        text: res.error || 'Could not restore reversed payment.',
+      });
       return;
     }
-    setReversingPaymentId(null);
-    setReversalReason('');
-    setReversalError('');
+    if (res.capacityAdjustedWarning) {
+      setActionFeedback({
+        tone: 'warning',
+        text: `Restored ${systemRef} to Confirmed. ${res.capacityAdjustedWarning}`,
+      });
+    } else {
+      setActionFeedback({
+        tone: 'success',
+        text: `Restored ${systemRef} back to Confirmed. Obligation balances and commission updated.`,
+      });
+    }
   };
 
   return (
@@ -151,7 +164,7 @@ export function PaymentsView() {
             <span className="font-mono-nums font-semibold text-[var(--ink-primary)]">
               {formatNaira(totalConfirmed)}
             </span>{' '}
-            · Edit payment dates, bank timestamps, and rent year cycles with full audit trail.
+            · Edit, reverse, undo reversal, or delete mistaken entries for clean reconciliation.
           </p>
         </div>
 
@@ -167,6 +180,50 @@ export function PaymentsView() {
           Record Confirmed Payment
         </button>
       </div>
+
+      {actionFeedback && (
+        <div
+          role="status"
+          className="p-4 rounded-2xl text-[0.875rem] flex items-center justify-between gap-3 border"
+          style={{
+            backgroundColor:
+              actionFeedback.tone === 'error'
+                ? 'var(--status-danger-bg)'
+                : actionFeedback.tone === 'warning'
+                ? 'var(--status-warning-bg)'
+                : 'var(--status-success-bg)',
+            borderColor:
+              actionFeedback.tone === 'error'
+                ? 'color-mix(in srgb, var(--status-danger-ink) 25%, transparent)'
+                : actionFeedback.tone === 'warning'
+                ? 'color-mix(in srgb, var(--status-warning-ink) 25%, transparent)'
+                : 'color-mix(in srgb, var(--status-success-ink) 25%, transparent)',
+            color:
+              actionFeedback.tone === 'error'
+                ? 'var(--status-danger-ink)'
+                : actionFeedback.tone === 'warning'
+                ? 'var(--status-warning-ink)'
+                : 'var(--status-success-ink)',
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            {actionFeedback.tone === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{actionFeedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionFeedback(null)}
+            aria-label="Dismiss payment status message"
+            className="hig-touch-icon !min-h-[32px] !min-w-[32px] shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Filter & Search */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -303,8 +360,8 @@ export function PaymentsView() {
                   )}
                 </div>
 
-                {p.status === 'Confirmed' && (
-                  <div className="flex items-center gap-2 pt-1">
+                {p.status === 'Confirmed' ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => setEditingPaymentId(p.id)}
@@ -315,15 +372,40 @@ export function PaymentsView() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setReversingPaymentId(p.id);
-                        setReversalReason('');
-                        setReversalError('');
-                      }}
-                      className="hig-btn-secondary flex-1 !text-[var(--status-danger-ink)]"
+                      onClick={() => setReversingPaymentId(p.id)}
+                      className="hig-btn-secondary flex-1 !text-[var(--status-warning-ink)]"
                     >
                       <RotateCcw className="w-4 h-4" />
                       <span>Reverse</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingPaymentId(p.id)}
+                      aria-label={`Delete payment ${p.systemRef}`}
+                      className="hig-btn-secondary !text-[var(--status-danger-ink)]"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleRestorePayment(p.id, p.systemRef)}
+                      className="hig-btn-secondary flex-1 !text-[var(--accent-ink)]"
+                    >
+                      <Undo2 className="w-4 h-4" />
+                      <span>Undo Reversal</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingPaymentId(p.id)}
+                      aria-label={`Delete payment ${p.systemRef}`}
+                      className="hig-btn-secondary flex-1 !text-[var(--status-danger-ink)]"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Delete</span>
                     </button>
                   </div>
                 )}
@@ -485,42 +567,80 @@ export function PaymentsView() {
                         )}
                       </td>
                       <td className="py-3 px-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           <StatusBadge label={p.status} />
-                          {p.status === 'Confirmed' && (
+                          {p.status === 'Confirmed' ? (
                             <>
                               <button
                                 type="button"
                                 onClick={() => setEditingPaymentId(p.id)}
                                 aria-label={`Edit payment ${p.systemRef}`}
-                                className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl text-[0.8125rem] font-semibold bg-[var(--bg-surface-secondary)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-tertiary)] transition-colors"
+                                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl text-[0.8125rem] font-semibold bg-[var(--bg-surface-secondary)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-tertiary)] transition-colors"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                                 <span>Edit</span>
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setReversingPaymentId(p.id);
-                                  setReversalReason('');
-                                  setReversalError('');
-                                }}
+                                onClick={() => setReversingPaymentId(p.id)}
                                 aria-label={`Reverse payment ${p.systemRef}`}
-                                className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl text-[0.8125rem] font-semibold transition-opacity hover:opacity-85"
+                                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl text-[0.8125rem] font-semibold transition-opacity hover:opacity-85"
+                                style={{
+                                  backgroundColor: 'var(--status-warning-bg)',
+                                  color: 'var(--status-warning-ink)',
+                                }}
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Reverse</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingPaymentId(p.id)}
+                                aria-label={`Delete payment ${p.systemRef}`}
+                                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl text-[0.8125rem] font-semibold transition-opacity hover:opacity-85"
                                 style={{
                                   backgroundColor: 'var(--status-danger-bg)',
                                   color: 'var(--status-danger-ink)',
                                 }}
                               >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>Reverse</span>
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete</span>
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleRestorePayment(p.id, p.systemRef)}
+                                aria-label={`Undo reversal for ${p.systemRef}`}
+                                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl text-[0.8125rem] font-semibold transition-opacity hover:opacity-85"
+                                style={{
+                                  backgroundColor: 'var(--status-info-bg)',
+                                  color: 'var(--status-info-ink)',
+                                }}
+                              >
+                                <Undo2 className="w-3.5 h-3.5" />
+                                <span>Undo Reversal</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingPaymentId(p.id)}
+                                aria-label={`Delete payment ${p.systemRef}`}
+                                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl text-[0.8125rem] font-semibold transition-opacity hover:opacity-85"
+                                style={{
+                                  backgroundColor: 'var(--status-danger-bg)',
+                                  color: 'var(--status-danger-ink)',
+                                }}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete</span>
                               </button>
                             </>
                           )}
                         </div>
                         {p.reversalReason && (
                           <span
-                            className="block text-[0.75rem] mt-1 max-w-[180px] ml-auto truncate"
+                            className="block text-[0.75rem] mt-1 max-w-[200px] ml-auto truncate"
                             style={{ color: 'var(--status-danger-ink)' }}
                           >
                             {p.reversalReason}
@@ -536,63 +656,24 @@ export function PaymentsView() {
         </div>
       </div>
 
-      {/* Reverse Payment Modal */}
-      {reversingPaymentId && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-[6px]"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reverse-payment-title"
-        >
-          <div
-            className="w-full max-w-md hig-card p-6 space-y-4"
-            style={{ boxShadow: 'var(--shadow-sheet)' }}
-          >
-            <h3 id="reverse-payment-title" className="hig-headline">
-              Reverse Confirmed Payment
-            </h3>
-            <p className="hig-subhead">
-              Reversing preserves the original payment record, restores the affected obligation balances, creates a negative lawyer commission adjustment, and flags the linked receipt request for issuer cancellation/correction.
-            </p>
-            {reversalError && (
-              <p className="hig-footnote" style={{ color: 'var(--status-danger-ink)' }}>
-                {reversalError}
-              </p>
-            )}
-            <form onSubmit={handleConfirmReversal} className="space-y-4">
-              <div>
-                <label htmlFor="rev-reason" className="block hig-caption mb-1.5">
-                  Mandatory Reversal Reason
-                </label>
-                <textarea
-                  id="rev-reason"
-                  rows={3}
-                  value={reversalReason}
-                  onChange={(e) => setReversalReason(e.target.value)}
-                  placeholder="e.g. Cheque returned unpaid / duplicate transfer entry"
-                  className="hig-input w-full"
-                  required
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setReversingPaymentId(null)}
-                  className="hig-btn-secondary"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="min-h-[44px] px-4 rounded-xl bg-[#FF3B30] text-white text-[0.875rem] font-semibold hover:opacity-90 active:scale-[0.98] transition-all"
-                >
-                  Confirm Reversal
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <ReversePaymentModal
+        paymentId={reversingPaymentId}
+        onClose={() => setReversingPaymentId(null)}
+        onSuccess={(message) => setActionFeedback({ tone: 'warning', text: message })}
+      />
+
+      <DeletePaymentConfirmModal
+        paymentId={deletingPaymentId}
+        onClose={() => setDeletingPaymentId(null)}
+        onDeleted={({ systemRef, reregister }) =>
+          setActionFeedback({
+            tone: 'success',
+            text: reregister
+              ? `Deleted ${systemRef} and restored balances — complete the new payment form to re-register.`
+              : `Deleted ${systemRef}, restored obligation balances, and removed linked receipt/commission records.`,
+          })
+        }
+      />
     </div>
   );
 }

@@ -5,13 +5,17 @@ import type { Payment, RentalObligation } from '../types/rental';
 import { formatPaymentTimestamp } from './format';
 import {
   applyCreateCycleObligation,
+  applyPaymentDelete,
   applyPaymentEdit,
+  applyPaymentReversal,
+  applyRestoreReversedPayment,
   deriveRentYearLabel,
   doesObligationMatchCycle,
   getEffectivePaymentRentYear,
   getObligationCategoryLabel,
   getObligationReconciliationPool,
   getObligationTranches,
+  getPaymentImpactSummary,
   getTenantObligationYearSummaries,
   matchGuidedObligation,
   normalizeTimeReceived,
@@ -405,4 +409,280 @@ test('multi-tranche partial payments paid in Sep 2026 and Jan 2027 accumulate cl
   assert.equal(tranches[1].trancheNumber, 2);
   assert.equal(tranches[1].allocatedAmount, 250000);
 });
+
+test('applyPaymentReversal sums edited commission deltas, syncs settledAt, and applyRestoreReversedPayment cleanly restores', () => {
+  const baseStateWithReceipt = {
+    ...SEED_STATE,
+    receiptRequests: [
+      {
+        id: 'rcp-pay-2-test',
+        paymentId: 'pay-2',
+        paymentRef: 'PAY-2025-1001',
+        tenantId: 't-7',
+        unitId: 'u-7',
+        amount: 174000,
+        datePaid: '2025-10-01',
+        rentalPeriodCovered: '2025/2026 Annual Rent + Security Levy',
+        securityLevyIncluded: 4000,
+        remainingBalanceAtPayment: 0,
+        issuerContactId: 'c-issuer-1',
+        status: 'Issued' as const,
+        createdAt: '2025-10-01T10:00:00Z',
+        slaDeadlineAt: '2025-10-01T14:00:00Z',
+        officialReceiptNumber: 'RCP-2025-1001',
+        issuedDate: '2025-10-01',
+      },
+      ...SEED_STATE.receiptRequests,
+    ],
+  };
+
+  // First edit pay-2 from ₦174k (₦170k rent) to ₦150k (₦146k rent) so pay-2 has 2 commission rows (17,000 and -2,400 = net 14,600)
+  const editRes = applyPaymentEdit(
+    baseStateWithReceipt,
+    'pay-2',
+    {
+      tenantId: 't-7',
+      agreementId: 'ag-7',
+      amount: 150000,
+      dateReceived: '2025-10-01',
+      method: 'Bank Transfer',
+      bankReference: 'AKB-RP1-202510',
+      rentYearCovered: '2025/2026',
+      allocations: [
+        { obligationId: 'ob-7-2025', amount: 146000 },
+        { obligationId: 'ob-7-levy', amount: 4000 },
+      ],
+      notes: 'Partial settlement correction',
+      editReason: 'Statement correction',
+    },
+    testIdGen,
+    '2026-11-20T12:15:00Z'
+  );
+  assert.equal(editRes.ok, true);
+  if (!editRes.ok) return;
+
+  // Now reverse pay-2
+  const revRes = applyPaymentReversal(
+    editRes.nextState,
+    'pay-2',
+    'Mistaken duplicate entry',
+    testIdGen,
+    '2026-11-20T13:00:00Z'
+  );
+  assert.equal(revRes.ok, true);
+  if (!revRes.ok) return;
+
+  const reversedPay = revRes.nextState.payments.find((p) => p.id === 'pay-2');
+  assert.equal(reversedPay?.status, 'Reversed');
+  assert.equal(reversedPay?.reversalReason, 'Mistaken duplicate entry');
+
+  // Net commission for pay-2 must be exactly 0 (17,000 - 2,400 - 14,600 = 0)
+  const netCommAfterRev = revRes.nextState.commissions
+    .filter((c) => c.paymentId === 'pay-2')
+    .reduce((s, c) => s + c.accruedAmount, 0);
+  assert.equal(Math.round(netCommAfterRev * 100) / 100, 0);
+
+  // ob-7-levy was settled before reversal; after reversal its settledAt must be cleared
+  const levyObAfterRev = revRes.nextState.obligations.find((o) => o.id === 'ob-7-levy');
+  assert.equal(levyObAfterRev?.settledAt, undefined);
+
+  // Linked receipt must be marked Correction Required
+  const rcpAfterRev = revRes.nextState.receiptRequests.find((r) => r.paymentId === 'pay-2');
+  assert.equal(rcpAfterRev?.status, 'Correction Required');
+
+  // Now Undo Reversal (Restore to Confirmed)
+  const restoreRes = applyRestoreReversedPayment(
+    revRes.nextState,
+    'pay-2',
+    'Bank alert verified valid',
+    testIdGen,
+    '2026-11-20T13:30:00Z'
+  );
+  assert.equal(restoreRes.ok, true);
+  if (!restoreRes.ok) return;
+  assert.equal(restoreRes.capacityAdjustedWarning, undefined);
+
+  const restoredPay = restoreRes.nextState.payments.find((p) => p.id === 'pay-2');
+  assert.equal(restoredPay?.status, 'Confirmed');
+  assert.equal(restoredPay?.reversalReason, undefined);
+  assert.equal(restoredPay?.reversedAt, undefined);
+
+  // Net commission restored back to 14,600
+  const netCommAfterRestore = restoreRes.nextState.commissions
+    .filter((c) => c.paymentId === 'pay-2')
+    .reduce((s, c) => s + c.accruedAmount, 0);
+  assert.equal(Math.round(netCommAfterRestore * 100) / 100, 14600);
+
+  // ob-7-levy settledAt restored
+  const levyObAfterRestore = restoreRes.nextState.obligations.find((o) => o.id === 'ob-7-levy');
+  assert.equal(levyObAfterRestore?.settledAt, '2025-10-01');
+
+  // Receipt status restored (pay-2 had rcp-2 originally Issued with officialReceiptNumber)
+  const rcpAfterRestore = restoreRes.nextState.receiptRequests.find((r) => r.paymentId === 'pay-2');
+  assert.equal(rcpAfterRestore?.status, 'Issued');
+  assert.equal(restoreRes.nextState.auditLogs[0].action, 'Payment Reversal Undone');
+});
+
+test('applyRestoreReversedPayment caps allocations to availableCapacity and moves overflow to unappliedAmount', () => {
+  // Reverse pay-1 (t-1: ₦60k to ob-1-2025 + ₦4k to ob-1-levy)
+  const revRes = applyPaymentReversal(
+    SEED_STATE,
+    'pay-1',
+    'Temporary hold',
+    testIdGen,
+    '2026-11-20T14:00:00Z'
+  );
+  assert.equal(revRes.ok, true);
+  if (!revRes.ok) return;
+
+  // Another payment settles ₦40,000 of ob-1-2025 while pay-1 is reversed
+  const competingPay: Payment = {
+    id: 'pay-competing',
+    systemRef: 'PAY-2026-9999',
+    tenantId: 't-1',
+    agreementId: 'ag-1',
+    unitId: 'u-1',
+    amount: 40000,
+    dateReceived: '2026-11-19',
+    dateRecorded: '2026-11-19T09:00:00Z',
+    method: 'Cash',
+    bankReference: 'CASH-COMP-1',
+    status: 'Confirmed',
+    allocations: [{ obligationId: 'ob-1-2025', amount: 40000 }],
+    unappliedAmount: 0,
+    recordedBy: 'Ibraheem Agbaje',
+    notes: 'Partial cash tranche',
+  };
+  const midState = {
+    ...revRes.nextState,
+    payments: [competingPay, ...revRes.nextState.payments],
+  };
+
+  // Restore pay-1: only ₦20,000 capacity remains on ob-1-2025, so ₦40,000 shifts cleanly to unappliedAmount
+  const restoreRes = applyRestoreReversedPayment(
+    midState,
+    'pay-1',
+    'Restoring after check',
+    testIdGen,
+    '2026-11-20T14:30:00Z'
+  );
+  assert.equal(restoreRes.ok, true);
+  if (!restoreRes.ok) return;
+  assert.ok(restoreRes.capacityAdjustedWarning);
+
+  const restoredPay1 = restoreRes.nextState.payments.find((p) => p.id === 'pay-1');
+  assert.ok(restoredPay1);
+  assert.equal(restoredPay1.allocations.find((a) => a.obligationId === 'ob-1-2025')?.amount, 20000);
+  assert.equal(restoredPay1.allocations.find((a) => a.obligationId === 'ob-1-levy')?.amount, 4000);
+  assert.equal(restoredPay1.unappliedAmount, 40000);
+});
+
+test('applyPaymentDelete removes payment, restores obligation balances, cleans receipts/commissions/queued alerts, and clears sibling duplicateFlag', () => {
+  const payDup: Payment = {
+    id: 'pay-mistake',
+    systemRef: 'PAY-2026-0999',
+    tenantId: 't-1',
+    agreementId: 'ag-1',
+    unitId: 'u-1',
+    amount: 64000,
+    dateReceived: '2025-10-02',
+    dateRecorded: '2026-11-20T10:00:00Z',
+    method: 'Bank Transfer',
+    bankReference: 'GTB-SHOL-2025', // Same ref as pay-1
+    status: 'Confirmed',
+    allocations: [{ obligationId: 'ob-1-2025', amount: 60000 }],
+    unappliedAmount: 4000,
+    notes: 'Wrong tenant posted',
+    recordedBy: 'Ibraheem Agbaje',
+    duplicateFlag: true,
+  };
+
+  const stateWithDup = {
+    ...SEED_STATE,
+    payments: [
+      payDup,
+      ...SEED_STATE.payments.map((p) => (p.id === 'pay-1' ? { ...p, duplicateFlag: true } : p)),
+    ],
+    receiptRequests: [
+      {
+        id: 'rcp-mistake',
+        paymentId: 'pay-mistake',
+        paymentRef: 'PAY-2026-0999',
+        tenantId: 't-1',
+        unitId: 'u-1',
+        amount: 64000,
+        datePaid: '2025-10-02',
+        rentalPeriodCovered: '2025 Annual Rent',
+        securityLevyIncluded: 0,
+        remainingBalanceAtPayment: 0,
+        issuerContactId: 'c-issuer-1',
+        status: 'Created' as const,
+        createdAt: '2026-11-20T10:00:00Z',
+        slaDeadlineAt: '2026-11-20T14:00:00Z',
+      },
+      ...SEED_STATE.receiptRequests,
+    ],
+    commissions: [
+      {
+        id: 'comm-mistake',
+        paymentId: 'pay-mistake',
+        agreementId: 'ag-1',
+        tenantId: 't-1',
+        ratePercent: 10,
+        eligibleRentCollected: 60000,
+        accruedAmount: 6000,
+        createdAt: '2026-11-20T10:00:00Z',
+        note: 'Commission for mistaken payment',
+      },
+      ...SEED_STATE.commissions,
+    ],
+    notifications: [
+      {
+        id: 'ntf-mistake-queued',
+        eventId: 'evt-mistake',
+        eventType: 'Payment Recorded / Receipt Request' as const,
+        relatedRecordId: 'rcp-mistake',
+        tenantId: 't-1',
+        recipientName: 'Issuer',
+        recipientRole: 'Receipt Issuer' as const,
+        recipientContact: 'issuer@example.ng',
+        channel: 'Email' as const,
+        status: 'Queued' as const,
+        messageBody: 'Queued notice',
+        scheduledAt: '2026-11-20T10:00:00Z',
+        retryCount: 0,
+      },
+      ...SEED_STATE.notifications,
+    ],
+  };
+
+  const impact = getPaymentImpactSummary(stateWithDup, 'pay-mistake');
+  assert.equal(impact.found, true);
+  assert.equal(impact.commissionAccrued, 6000);
+  assert.equal(impact.linkedReceipt?.id, 'rcp-mistake');
+
+  const delRes = applyPaymentDelete(
+    stateWithDup,
+    'pay-mistake',
+    'Wrong tenant selected — deleting to re-register cleanly',
+    testIdGen,
+    '2026-11-20T11:00:00Z'
+  );
+  assert.equal(delRes.ok, true);
+  if (!delRes.ok) return;
+
+  assert.equal(delRes.nextState.payments.some((p) => p.id === 'pay-mistake'), false);
+  assert.equal(delRes.nextState.receiptRequests.some((r) => r.id === 'rcp-mistake'), false);
+  assert.equal(delRes.nextState.commissions.some((c) => c.id === 'comm-mistake'), false);
+  assert.equal(delRes.nextState.notifications.some((n) => n.id === 'ntf-mistake-queued'), false);
+
+  // Sibling pay-1 duplicate flag should clear cleanly after pay-mistake is removed
+  const pay1After = delRes.nextState.payments.find((p) => p.id === 'pay-1');
+  assert.equal(pay1After?.duplicateFlag, false);
+
+  // Audit log created
+  assert.equal(delRes.nextState.auditLogs[0].action, 'Payment Deleted');
+  assert.equal(delRes.nextState.auditLogs[0].entityId, 'pay-mistake');
+});
+
 

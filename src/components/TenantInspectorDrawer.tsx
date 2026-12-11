@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, BellOff, BellRing, Calendar, CalendarClock, FileText, Pencil, Plus, RefreshCw, Send, Trash2, X } from 'lucide-react';
+import { AlertTriangle, BellOff, BellRing, Calendar, CalendarClock, CheckCircle2, FileText, Pencil, Plus, RefreshCw, RotateCcw, Send, Trash2, X } from 'lucide-react';
 import { useRentalStore } from '../context/RentalStore';
 import type { BehaviourIndicator, RentCycle } from '../types/rental';
 import { getUnitDisplayType, inferApartmentCategoryFromUnitType } from '../data/unitStructures';
@@ -12,6 +12,7 @@ import {
 } from '../utils/paymentReconciliation';
 import { AddCycleObligationInline } from './AddCycleObligationInline';
 import { CurrencyInput } from './CurrencyInput';
+import { DeletePaymentConfirmModal, ReversePaymentModal } from './PaymentLifecycleModals';
 import { DeleteTenantConfirmModal, EditTenantModal } from './PortfolioEditModals';
 import { StatusBadge } from './StatusBadge';
 
@@ -27,6 +28,7 @@ export function TenantInspectorDrawer() {
     setPreselectedObligationIdForPayment,
     setOpenRecordPaymentModal,
     setEditingPaymentId,
+    restorePayment,
     openComposerFor,
     openCalendarSyncFor,
     toggleTenantNotificationPause,
@@ -53,6 +55,12 @@ export function TenantInspectorDrawer() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showAddCycleForm, setShowAddCycleForm] = useState(false);
+  const [reversePaymentId, setReversePaymentId] = useState<string | null>(null);
+  const [deletePaymentId, setDeletePaymentId] = useState<string | null>(null);
+  const [paymentActionNotice, setPaymentActionNotice] = useState<{
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   if (!selectedTenantIdForDrawer) return null;
 
@@ -886,6 +894,37 @@ export function TenantInspectorDrawer() {
               <h4 className="hig-caption uppercase tracking-[0.04em] font-semibold mb-2">
                 Recent Payments ({tenantPayments.length})
               </h4>
+              {paymentActionNotice && (
+                <div
+                  className="mb-2.5 p-2.5 rounded-xl text-[12px] flex items-start justify-between gap-2 border"
+                  style={
+                    paymentActionNotice.tone === 'error'
+                      ? {
+                          backgroundColor: 'var(--status-danger-bg)',
+                          borderColor: 'color-mix(in srgb, var(--status-danger-ink) 25%, transparent)',
+                          color: 'var(--status-danger-ink)',
+                        }
+                      : {
+                          backgroundColor: 'var(--status-success-bg)',
+                          borderColor: 'color-mix(in srgb, var(--status-success-ink) 25%, transparent)',
+                          color: 'var(--status-success-ink)',
+                        }
+                  }
+                >
+                  <div className="flex items-start gap-1.5 min-w-0">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{paymentActionNotice.text}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentActionNotice(null)}
+                    aria-label="Dismiss payment notice"
+                    className="p-0.5 rounded opacity-80 hover:opacity-100"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
               {tenantPayments.length === 0 ? (
                 <p className="hig-footnote">No payments recorded yet.</p>
               ) : (
@@ -893,25 +932,12 @@ export function TenantInspectorDrawer() {
                   {tenantPayments.map((p) => {
                     const rentYear = getEffectivePaymentRentYear(p, state.obligations);
                     return (
-                      <div key={p.id} className="hig-card p-3.5 text-[13px] space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
+                      <div key={p.id} className="hig-card p-3.5 text-[13px] space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="font-mono-nums font-semibold text-[var(--ink-primary)]">
                             {formatNaira(p.amount)}
                           </span>
-                          <div className="flex items-center gap-1.5">
-                            <StatusBadge label={p.status} />
-                            {p.status === 'Confirmed' && (
-                              <button
-                                type="button"
-                                onClick={() => setEditingPaymentId(p.id)}
-                                aria-label={`Edit payment ${p.systemRef}`}
-                                className="inline-flex items-center gap-1 min-h-[32px] px-2 rounded-lg text-[11.5px] font-semibold bg-[var(--bg-surface-secondary)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-tertiary)]"
-                              >
-                                <Pencil className="w-3 h-3" />
-                                <span>Edit</span>
-                              </button>
-                            )}
-                          </div>
+                          <StatusBadge label={p.status} />
                         </div>
                         <p className="hig-footnote flex items-center gap-1.5 tabular-nums">
                           <FileText className="w-3.5 h-3.5 shrink-0" />
@@ -923,6 +949,92 @@ export function TenantInspectorDrawer() {
                           Year: <strong className="text-[var(--ink-primary)]">{rentYear}</strong>
                           {p.bankReference ? ` · ${p.bankReference}` : ''}
                         </p>
+                        {p.status === 'Reversed' && p.reversalReason && (
+                          <p
+                            className="hig-caption"
+                            style={{ color: 'var(--status-danger-ink)' }}
+                          >
+                            Reversed: {p.reversalReason}
+                          </p>
+                        )}
+                        <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-[var(--border-hairline)]">
+                          {p.status === 'Confirmed' ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setEditingPaymentId(p.id)}
+                                aria-label={`Edit payment ${p.systemRef}`}
+                                className="inline-flex items-center gap-1 min-h-[30px] px-2 rounded-lg text-[11.5px] font-semibold bg-[var(--bg-surface-secondary)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-tertiary)]"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setReversePaymentId(p.id)}
+                                aria-label={`Reverse payment ${p.systemRef}`}
+                                className="inline-flex items-center gap-1 min-h-[30px] px-2 rounded-lg text-[11.5px] font-semibold"
+                                style={{
+                                  backgroundColor: 'var(--status-warning-bg)',
+                                  color: 'var(--status-warning-ink)',
+                                }}
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Reverse</span>
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = restorePayment(p.id, 'Reversal undone from tenant inspector');
+                                if (!res.ok) {
+                                  setPaymentActionNotice({
+                                    tone: 'error',
+                                    text: res.error || 'Could not undo reversal.',
+                                  });
+                                  return;
+                                }
+                                const noteParts: string[] = [];
+                                if (res.capacityAdjustedWarning) {
+                                  noteParts.push(res.capacityAdjustedWarning);
+                                }
+                                if (res.duplicateWarning) {
+                                  noteParts.push('Duplicate bank reference flagged for review.');
+                                }
+                                setPaymentActionNotice({
+                                  tone: 'success',
+                                  text:
+                                    noteParts.length > 0
+                                      ? `Restored ${p.systemRef}. ${noteParts.join(' ')}`
+                                      : `Restored ${p.systemRef} back to Confirmed.`,
+                                });
+                              }}
+                              aria-label={`Undo reversal for ${p.systemRef}`}
+                              className="inline-flex items-center gap-1 min-h-[30px] px-2 rounded-lg text-[11.5px] font-semibold"
+                              style={{
+                                backgroundColor: 'var(--status-success-bg)',
+                                color: 'var(--status-success-ink)',
+                              }}
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Undo Reversal</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setDeletePaymentId(p.id)}
+                            aria-label={`Delete payment ${p.systemRef}`}
+                            className="inline-flex items-center gap-1 min-h-[30px] px-2 rounded-lg text-[11.5px] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--status-danger-bg)',
+                              color: 'var(--status-danger-ink)',
+                            }}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -940,6 +1052,23 @@ export function TenantInspectorDrawer() {
       <DeleteTenantConfirmModal
         tenantId={showDeleteModal ? tenant.id : null}
         onClose={() => setShowDeleteModal(false)}
+      />
+      <ReversePaymentModal
+        paymentId={reversePaymentId}
+        onClose={() => setReversePaymentId(null)}
+        onSuccess={(msg) => setPaymentActionNotice({ tone: 'success', text: msg })}
+      />
+      <DeletePaymentConfirmModal
+        paymentId={deletePaymentId}
+        onClose={() => setDeletePaymentId(null)}
+        onDeleted={({ systemRef, reregister }) => {
+          if (!reregister) {
+            setPaymentActionNotice({
+              tone: 'success',
+              text: `Deleted ${systemRef} and restored affected obligation balances.`,
+            });
+          }
+        }}
       />
     </div>
   );

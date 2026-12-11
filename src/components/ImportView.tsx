@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Download, FileSpreadsheet, Upload } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Download, FileSpreadsheet, Upload } from 'lucide-react';
 import { useRentalStore } from '../context/RentalStore';
 import { exportFilteredCsv } from '../utils/csvExport';
 import { downloadTextFile, formatNaira } from '../utils/format';
@@ -38,30 +38,60 @@ export function ImportView() {
   const [tenancyPreview, setTenancyPreview] = useState<CsvImportRowResult<ParsedTenancyRow>[] | null>(null);
   const [paymentPreview, setPaymentPreview] = useState<CsvImportRowResult<ParsedPaymentImportRow>[] | null>(null);
   const [importSummary, setImportSummary] = useState<string>('');
+  const [importError, setImportError] = useState<string>('');
   const [search, setSearch] = useState('');
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportError('');
     setFilename(file.name);
     const reader = new FileReader();
+    reader.onerror = () => {
+      setImportError(`Unable to read "${file.name}". Please ensure it is a valid UTF-8 CSV or text file.`);
+    };
     reader.onload = (ev) => {
-      const text = String(ev.target?.result || '');
-      setCsvText(text);
-      runValidation(text);
+      try {
+        const text = String(ev.target?.result || '');
+        if (!text.trim()) {
+          setImportError(`"${file.name}" appears to be empty.`);
+          return;
+        }
+        setCsvText(text);
+        runValidation(text);
+      } catch {
+        setImportError(`Unable to parse "${file.name}". Please check the file formatting.`);
+      }
     };
     reader.readAsText(file);
   };
 
   const runValidation = (raw = csvText) => {
     setImportSummary('');
-    const { rows } = parseCsvText(raw);
-    if (importType === 'tenancies') {
-      setPaymentPreview(null);
-      setTenancyPreview(validateTenancyCsvRows(rows, state.units, state.tenants));
-    } else {
+    setImportError('');
+    if (!raw.trim()) {
+      setImportError('Paste CSV text or upload a .csv file before running validation.');
       setTenancyPreview(null);
-      setPaymentPreview(validatePaymentCsvRows(rows, state.units, state.payments));
+      setPaymentPreview(null);
+      return;
+    }
+    try {
+      const { rows } = parseCsvText(raw);
+      if (rows.length === 0) {
+        setImportError('No data rows detected after the header row. Please check your CSV formatting.');
+        setTenancyPreview(null);
+        setPaymentPreview(null);
+        return;
+      }
+      if (importType === 'tenancies') {
+        setPaymentPreview(null);
+        setTenancyPreview(validateTenancyCsvRows(rows, state.units, state.tenants));
+      } else {
+        setTenancyPreview(null);
+        setPaymentPreview(validatePaymentCsvRows(rows, state.units, state.payments));
+      }
+    } catch {
+      setImportError('Unable to parse CSV content. Check for unclosed quotes or malformed rows.');
     }
   };
 
@@ -172,6 +202,20 @@ export function ImportView() {
           <span>Download CSV Template</span>
         </button>
       </div>
+
+      {importError && (
+        <div
+          className="p-4 rounded-2xl text-[0.875rem] flex items-center gap-2.5 border"
+          style={{
+            backgroundColor: 'var(--status-danger-bg)',
+            borderColor: 'color-mix(in srgb, var(--status-danger-ink) 25%, transparent)',
+            color: 'var(--status-danger-ink)',
+          }}
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{importError}</span>
+        </div>
+      )}
 
       {importSummary && (
         <div

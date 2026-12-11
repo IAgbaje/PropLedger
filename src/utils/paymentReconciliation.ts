@@ -833,3 +833,497 @@ export function applyCreateCycleObligation(
     },
   };
 }
+
+export function refreshDuplicateFlagsOnPayments(payments: Payment[]): Payment[] {
+  return payments.map((p) => {
+    if (p.status !== 'Confirmed' || !p.bankReference.trim()) {
+      return p.duplicateFlag ? { ...p, duplicateFlag: false } : p;
+    }
+    const isDup = checkDuplicateBankReference(p.bankReference, payments, p.id);
+    if (Boolean(p.duplicateFlag) === isDup) return p;
+    return { ...p, duplicateFlag: isDup };
+  });
+}
+
+export interface PaymentImpactSummary {
+  found: boolean;
+  payment?: Payment;
+  tenantName: string;
+  unitCode: string;
+  obligationRestorations: Array<{ obligationId: string; label: string; amount: number }>;
+  linkedReceipt?: ReceiptRequest;
+  commissionAccrued: number;
+  commissionAlreadyPaid: number;
+  commissionRemainingAfterDelete: number;
+  commissionPayoutExceedsRemaining: boolean;
+}
+
+export function getPaymentImpactSummary(
+  state: RentalAppState,
+  paymentId: string
+): PaymentImpactSummary {
+  const payment = state.payments.find((p) => p.id === paymentId);
+  if (!payment) {
+    return {
+      found: false,
+      tenantName: '',
+      unitCode: '',
+      obligationRestorations: [],
+      commissionAccrued: 0,
+      commissionAlreadyPaid: 0,
+      commissionRemainingAfterDelete: 0,
+      commissionPayoutExceedsRemaining: false,
+    };
+  }
+
+  const tenant = state.tenants.find((t) => t.id === payment.tenantId);
+  const unit = state.units.find((u) => u.id === payment.unitId);
+  const obligationRestorations =
+    payment.status === 'Confirmed'
+      ? payment.allocations
+          .filter((a) => a.amount > 0)
+          .map((a) => {
+            const ob = state.obligations.find((o) => o.id === a.obligationId);
+            return {
+              obligationId: a.obligationId,
+              label: ob?.rentalPeriodLabel || a.obligationId,
+              amount: a.amount,
+            };
+          })
+      : [];
+
+  const linkedReceipt = state.receiptRequests.find((r) => r.paymentId === paymentId);
+  const paymentNetCommission = Math.round(
+    state.commissions
+      .filter((c) => c.paymentId === paymentId)
+      .reduce((s, c) => s + c.accruedAmount, 0) * 100
+  ) / 100;
+  const totalAccrued = state.commissions.reduce((s, c) => s + c.accruedAmount, 0);
+  const totalPaid = state.commissionPayouts.reduce((s, p) => s + p.amount, 0);
+  const remainingAfterDelete = Math.round((totalAccrued - paymentNetCommission) * 100) / 100;
+
+  return {
+    found: true,
+    payment,
+    tenantName: tenant ? formatTenantName(tenant) : payment.tenantId,
+    unitCode: unit?.code || payment.unitId,
+    obligationRestorations,
+    linkedReceipt,
+    commissionAccrued: paymentNetCommission,
+    commissionAlreadyPaid: totalPaid,
+    commissionRemainingAfterDelete: remainingAfterDelete,
+    commissionPayoutExceedsRemaining: totalPaid > remainingAfterDelete + 0.01,
+  };
+}
+
+export function applyPaymentReversal(
+  state: RentalAppState,
+  paymentId: string,
+  reason: string,
+  idGen: (prefix: string) => string,
+  nowIso: string = new Date().toISOString()
+): { ok: true; nextState: RentalAppState } | { ok: false; error: string } {
+  const cleanReason = reason.trim();
+  if (!cleanReason) {
+    return { ok: false, error: 'A reversal reason is required for the audit log.' };
+  }
+  const target = state.payments.find((p) => p.id === paymentId);
+  if (!target) return { ok: false, error: 'Payment not found.' };
+  if (target.status === 'Reversed') {
+    return { ok: false, error: 'Payment is already reversed.' };
+  }
+
+  const tenant = state.tenants.find((t) => t.id === target.tenantId);
+  const existingNetRent =
+    Math.round(
+      state.commissions
+        .filter((c) => c.paymentId === paymentId)
+        .reduce((s, c) => s + c.eligibleRentCollected, 0) * 100
+    ) / 100;
+  const existingNetComm =
+    Math.round(
+      state.commissions
+        .filter((c) => c.paymentId === paymentId)
+        .reduce((s, c) => s + c.accruedAmount, 0) * 100
+    ) / 100;
+  const latestComm = state.commissions.find((c) => c.paymentId === paymentId);
+
+  const reversalCommission: CommissionRecord[] =
+    Math.abs(existingNetComm) >= 0.01 || Math.abs(existingNetRent) >= 0.01
+      ? [
+          {
+            id: idGen('comm'),
+            paymentId,
+            agreementId: target.agreementId,
+            tenantId: target.tenantId,
+            ratePercent: latestComm?.ratePercent ?? state.settings.lawyerCommissionRatePercent,
+            eligibleRentCollected: -existingNetRent,
+            accruedAmount: -existingNetComm,
+            createdAt: nowIso,
+            isReversalAdjustment: true,
+            note: `Reversal adjustment for ${target.systemRef}: ${cleanReason}`,
+          },
+        ]
+      : [];
+
+  const relatedReceipt = state.receiptRequests.find((r) => r.paymentId === paymentId);
+  const issuer = state.contacts.find((c) => c.id === relatedReceipt?.issuerContactId);
+
+  const correctionNotifs =
+    relatedReceipt &&
+    issuer &&
+    (issuer.email?.trim() || issuer.phone?.trim()) &&
+    !state.settings.globalNotificationsPaused
+      ? [
+          {
+            id: idGen('ntf'),
+            eventId: idGen('evt-corr'),
+            eventType: 'Receipt Correction / Cancellation' as const,
+            relatedRecordId: relatedReceipt.id,
+            tenantId: target.tenantId,
+            recipientName: issuer.name,
+            recipientRole: 'Receipt Issuer' as const,
+            recipientContact: (issuer.email?.trim() ? issuer.email : issuer.phone).trim(),
+            channel: (issuer.email?.trim() ? 'Email' : 'SMS') as 'Email' | 'SMS',
+            status: 'Sent' as const,
+            subject: `URGENT: Payment Reversed — Cancel/Correct Receipt for ${target.systemRef}`,
+            messageBody: `Dear ${issuer.name.split(' ')[0]},\n\nPayment ${target.systemRef} (₦${target.amount.toLocaleString()}) for ${tenant ? formatTenantName(tenant) : target.tenantId} has been reversed. Reason: ${cleanReason}. Please cancel or hold any receipt issuance.\n\nRegards,\n${state.property.name}`,
+            scheduledAt: nowIso,
+            attemptedAt: nowIso,
+            retryCount: 0,
+          },
+        ]
+      : [];
+
+  const nextPayments = refreshDuplicateFlagsOnPayments(
+    state.payments.map((p) =>
+      p.id === paymentId
+        ? {
+            ...p,
+            status: 'Reversed' as const,
+            reversalReason: cleanReason,
+            reversedAt: nowIso,
+            duplicateFlag: false,
+          }
+        : p
+    )
+  );
+
+  const touchedIds = new Set(target.allocations.map((a) => a.obligationId));
+  const nextObligations = syncTouchedObligationsSettlement(
+    state.obligations,
+    touchedIds,
+    nextPayments,
+    state.referenceDate,
+    state.settings.gracePeriodDays
+  );
+
+  const linkedIds = new Set<string>([paymentId]);
+  if (relatedReceipt) linkedIds.add(relatedReceipt.id);
+
+  const updatedExistingNotifs = state.notifications.map((n) => {
+    if (
+      (n.status === 'Queued' || n.status === 'Retry Pending') &&
+      linkedIds.has(n.relatedRecordId)
+    ) {
+      return {
+        ...n,
+        status: 'Cancelled' as const,
+        cancelledAt: nowIso,
+        failureReason: `Cancelled because payment ${target.systemRef} was reversed.`,
+      };
+    }
+    return n;
+  });
+
+  const auditEntry: AuditLogEntry = {
+    id: idGen('aud'),
+    timestamp: nowIso,
+    actor: state.property.managerName,
+    entityType: 'Payment',
+    entityId: paymentId,
+    action: 'Payment Reversed',
+    summary: `Reversed ${target.systemRef} (₦${target.amount.toLocaleString()}). Obligation balances and lawyer commission recalculated.`,
+    previousValue: 'Confirmed',
+    newValue: 'Reversed',
+    reason: cleanReason,
+  };
+
+  return {
+    ok: true,
+    nextState: {
+      ...state,
+      payments: nextPayments,
+      obligations: nextObligations,
+      receiptRequests: state.receiptRequests.map((r) =>
+        r.paymentId === paymentId && r.status !== 'Cancelled'
+          ? { ...r, status: 'Correction Required' as const }
+          : r
+      ),
+      commissions: [...reversalCommission, ...state.commissions],
+      notifications: [...correctionNotifs, ...updatedExistingNotifs],
+      auditLogs: [auditEntry, ...state.auditLogs],
+    },
+  };
+}
+
+export function applyRestoreReversedPayment(
+  state: RentalAppState,
+  paymentId: string,
+  restoreReason: string,
+  idGen: (prefix: string) => string,
+  nowIso: string = new Date().toISOString()
+):
+  | {
+      ok: true;
+      nextState: RentalAppState;
+      duplicateWarning: boolean;
+      capacityAdjustedWarning?: string;
+    }
+  | { ok: false; error: string } {
+  const target = state.payments.find((p) => p.id === paymentId);
+  if (!target) {
+    return { ok: false, error: 'Payment record not found.' };
+  }
+  if (target.status !== 'Reversed') {
+    return { ok: false, error: 'Only reversed payments can be restored.' };
+  }
+
+  const otherConfirmedPayments = state.payments.filter(
+    (p) => p.id !== paymentId && p.status === 'Confirmed'
+  );
+
+  const restoredAllocations: PaymentAllocation[] = [];
+  const adjustedNotes: string[] = [];
+
+  for (const alloc of target.allocations) {
+    if (!Number.isFinite(alloc.amount) || alloc.amount <= 0) continue;
+    const ob = state.obligations.find((o) => o.id === alloc.obligationId);
+    if (!ob) {
+      adjustedNotes.push(`Original obligation removed (₦${alloc.amount.toLocaleString()} moved to unapplied credit)`);
+      continue;
+    }
+    const allocatedByOthers = otherConfirmedPayments.reduce(
+      (s, p) =>
+        s +
+        p.allocations
+          .filter((a) => a.obligationId === ob.id)
+          .reduce((sum, a) => sum + a.amount, 0),
+      0
+    );
+    const availableCapacity = Math.max(
+      0,
+      Math.round((ob.originalAmount - allocatedByOthers) * 100) / 100
+    );
+    const usable = Math.min(alloc.amount, availableCapacity);
+    if (usable > 0) {
+      restoredAllocations.push({
+        obligationId: ob.id,
+        amount: Math.round(usable * 100) / 100,
+      });
+    }
+    if (usable + 0.01 < alloc.amount) {
+      adjustedNotes.push(
+        `${ob.rentalPeriodLabel} had ₦${availableCapacity.toLocaleString()} capacity left (₦${Math.round((alloc.amount - usable) * 100) / 100} moved to unapplied credit)`
+      );
+    }
+  }
+
+  const restoredAllocatedTotal = restoredAllocations.reduce((s, a) => s + a.amount, 0);
+  const unappliedAmount = Math.max(
+    0,
+    Math.round((target.amount - restoredAllocatedTotal) * 100) / 100
+  );
+
+  const restoredPayment: Payment = {
+    ...target,
+    status: 'Confirmed',
+    allocations: restoredAllocations,
+    unappliedAmount,
+    lastEditedAt: nowIso,
+  };
+  delete restoredPayment.reversalReason;
+  delete restoredPayment.reversedAt;
+
+  const nextPayments = refreshDuplicateFlagsOnPayments(
+    state.payments.map((p) => (p.id === paymentId ? restoredPayment : p))
+  );
+  const updatedRestored = nextPayments.find((p) => p.id === paymentId)!;
+
+  const touchedIds = new Set<string>(restoredAllocations.map((a) => a.obligationId));
+  const nextObligations = syncTouchedObligationsSettlement(
+    state.obligations,
+    touchedIds,
+    nextPayments,
+    state.referenceDate,
+    state.settings.gracePeriodDays
+  );
+
+  const existingNetRent = state.commissions
+    .filter((c) => c.paymentId === paymentId)
+    .reduce((s, c) => s + c.eligibleRentCollected, 0);
+  const existingNetComm = state.commissions
+    .filter((c) => c.paymentId === paymentId)
+    .reduce((s, c) => s + c.accruedAmount, 0);
+
+  const { eligibleRent: newEligibleRent, commissionAmount: newCommAmount } =
+    calculateCommissionOnAllocations(
+      restoredAllocations,
+      nextObligations,
+      state.settings.lawyerCommissionRatePercent
+    );
+
+  const deltaRent = Math.round((newEligibleRent - existingNetRent) * 100) / 100;
+  const deltaComm = Math.round((newCommAmount - existingNetComm) * 100) / 100;
+  const commissionRestorations: CommissionRecord[] =
+    Math.abs(deltaComm) >= 0.01 || Math.abs(deltaRent) >= 0.01
+      ? [
+          {
+            id: idGen('comm'),
+            paymentId,
+            agreementId: target.agreementId,
+            tenantId: target.tenantId,
+            ratePercent: state.settings.lawyerCommissionRatePercent,
+            eligibleRentCollected: deltaRent,
+            accruedAmount: deltaComm,
+            createdAt: nowIso,
+            isReversalAdjustment: false,
+            note: `Commission restored for ${target.systemRef}${restoreReason.trim() ? `: ${restoreReason.trim()}` : ''}`,
+          },
+        ]
+      : [];
+
+  const remainingForAgreement = nextObligations
+    .filter((o) => o.agreementId === target.agreementId)
+    .reduce(
+      (sum, o) =>
+        sum +
+        computeObligation(o, nextPayments, state.referenceDate, state.settings.gracePeriodDays)
+          .amountOutstanding,
+      0
+    );
+
+  const nextReceiptRequests = state.receiptRequests.map((r) => {
+    if (r.paymentId !== paymentId) return r;
+    if (r.status === 'Correction Required') {
+      return {
+        ...r,
+        status: (r.officialReceiptNumber ? 'Issued' : 'Created') as ReceiptRequest['status'],
+        remainingBalanceAtPayment: remainingForAgreement,
+      };
+    }
+    return r;
+  });
+
+  const tenant = state.tenants.find((t) => t.id === target.tenantId);
+  const unit = state.units.find((u) => u.id === target.unitId);
+  const cleanReason = restoreReason.trim() || 'Reversal undone by Property Manager';
+
+  const auditEntry: AuditLogEntry = {
+    id: idGen('aud'),
+    timestamp: nowIso,
+    actor: state.property.managerName,
+    entityType: 'Payment',
+    entityId: paymentId,
+    action: 'Payment Reversal Undone',
+    summary: `Restored ${target.systemRef} (₦${target.amount.toLocaleString()}) for ${tenant ? formatTenantName(tenant) : target.tenantId} (${unit?.code || target.unitId}) back to Confirmed.${adjustedNotes.length > 0 ? ` ${adjustedNotes.join('; ')}.` : ''}`,
+    previousValue: 'Reversed',
+    newValue: 'Confirmed',
+    reason: cleanReason,
+  };
+
+  return {
+    ok: true,
+    duplicateWarning: Boolean(updatedRestored.duplicateFlag),
+    capacityAdjustedWarning:
+      adjustedNotes.length > 0 ? adjustedNotes.join(' ') : undefined,
+    nextState: {
+      ...state,
+      payments: nextPayments,
+      obligations: nextObligations,
+      receiptRequests: nextReceiptRequests,
+      commissions: [...commissionRestorations, ...state.commissions],
+      auditLogs: [auditEntry, ...state.auditLogs],
+    },
+  };
+}
+
+export function applyPaymentDelete(
+  state: RentalAppState,
+  paymentId: string,
+  deleteReason: string,
+  idGen: (prefix: string) => string,
+  nowIso: string = new Date().toISOString()
+): { ok: true; nextState: RentalAppState } | { ok: false; error: string } {
+  const target = state.payments.find((p) => p.id === paymentId);
+  if (!target) {
+    return { ok: false, error: 'Payment record not found.' };
+  }
+
+  const tenant = state.tenants.find((t) => t.id === target.tenantId);
+  const unit = state.units.find((u) => u.id === target.unitId);
+  const deletedReceiptIds = new Set(
+    state.receiptRequests.filter((r) => r.paymentId === paymentId).map((r) => r.id)
+  );
+
+  const nextPayments = refreshDuplicateFlagsOnPayments(
+    state.payments.filter((p) => p.id !== paymentId)
+  );
+
+  const touchedIds = new Set(target.allocations.map((a) => a.obligationId));
+  const nextObligations = syncTouchedObligationsSettlement(
+    state.obligations,
+    touchedIds,
+    nextPayments,
+    state.referenceDate,
+    state.settings.gracePeriodDays
+  );
+
+  const nextCommissions = state.commissions.filter((c) => c.paymentId !== paymentId);
+  const nextReceiptRequests = state.receiptRequests.filter((r) => r.paymentId !== paymentId);
+  const nextNotifications = state.notifications.filter((n) => {
+    const isPending = n.status === 'Queued' || n.status === 'Retry Pending';
+    if (!isPending) return true;
+    return n.relatedRecordId !== paymentId && !deletedReceiptIds.has(n.relatedRecordId);
+  });
+
+  const allocSummary =
+    target.allocations.length > 0
+      ? target.allocations
+          .map((a) => {
+            const ob = state.obligations.find((o) => o.id === a.obligationId);
+            return `${ob?.rentalPeriodLabel || a.obligationId}: ₦${a.amount.toLocaleString()}`;
+          })
+          .join(', ')
+      : 'Unapplied Credit';
+
+  const cleanReason =
+    deleteReason.trim() || 'Mistaken payment record deleted for clean re-registration';
+
+  const auditEntry: AuditLogEntry = {
+    id: idGen('aud'),
+    timestamp: nowIso,
+    actor: state.property.managerName,
+    entityType: 'Payment',
+    entityId: paymentId,
+    action: 'Payment Deleted',
+    summary: `Deleted payment ${target.systemRef} (₦${target.amount.toLocaleString()} on ${target.dateReceived}) for ${tenant ? formatTenantName(tenant) : target.tenantId} (${unit?.code || target.unitId}). Restored obligations (${allocSummary}) and removed linked receipt/commission records.`,
+    previousValue: `${target.status} · ₦${target.amount.toLocaleString()} · ${target.dateReceived}`,
+    newValue: 'Deleted',
+    reason: cleanReason,
+  };
+
+  return {
+    ok: true,
+    nextState: {
+      ...state,
+      payments: nextPayments,
+      obligations: nextObligations,
+      commissions: nextCommissions,
+      receiptRequests: nextReceiptRequests,
+      notifications: nextNotifications,
+      auditLogs: [auditEntry, ...state.auditLogs],
+    },
+  };
+}
+

@@ -89,6 +89,10 @@ test('Dirty Dozen Invariants 1-12: Zero-Trust Eight Pillars structural security 
   assert.equal(rulesText.includes("'timeReceived'"), true);
   assert.equal(rulesText.includes("'rentYearCovered'"), true);
   assert.equal(rulesText.includes('incoming().systemRef == existing().systemRef'), true);
+  assert.equal(
+    rulesText.includes("((existing().status != 'Reversed' || incoming().status == 'Confirmed') || isAdmin())"),
+    true
+  );
 
   // 14. Expense & Maintenance scope, non-property purse, and editing fields parity
   assert.equal('customCategoryLabel' in blueprint.entities.ExpenseRecord.properties, true);

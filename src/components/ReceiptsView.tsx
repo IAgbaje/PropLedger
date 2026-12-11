@@ -21,6 +21,7 @@ export function ReceiptsView() {
   const [receiptNo, setReceiptNo] = useState('');
   const [issuedDate, setIssuedDate] = useState(state.referenceDate);
   const [evidenceNote, setEvidenceNote] = useState('');
+  const [issueError, setIssueError] = useState('');
 
   const [ackId, setAckId] = useState<string | null>(null);
   const [ackNote, setAckNote] = useState('');
@@ -100,11 +101,21 @@ export function ReceiptsView() {
 
   const handleConfirmIssue = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!issuingId || !receiptNo.trim()) return;
-    issueReceipt(issuingId, receiptNo, issuedDate, evidenceNote);
+    setIssueError('');
+    if (!issuingId) return;
+    if (!receiptNo.trim()) {
+      setIssueError('Please enter the official receipt number before closing this request.');
+      return;
+    }
+    if (!issuedDate) {
+      setIssueError('Please select a valid receipt issue date.');
+      return;
+    }
+    issueReceipt(issuingId, receiptNo.trim(), issuedDate, evidenceNote.trim());
     setIssuingId(null);
     setReceiptNo('');
     setEvidenceNote('');
+    setIssueError('');
   };
 
   const handleConfirmAck = (e: React.FormEvent) => {
@@ -494,7 +505,10 @@ export function ReceiptsView() {
               </h3>
               <button
                 type="button"
-                onClick={() => setIssuingId(null)}
+                onClick={() => {
+                  setIssuingId(null);
+                  setIssueError('');
+                }}
                 className="hig-touch-icon"
                 aria-label="Close modal"
               >
@@ -502,6 +516,17 @@ export function ReceiptsView() {
               </button>
             </div>
             <form onSubmit={handleConfirmIssue} className="p-5 space-y-4 overflow-y-auto">
+              {issueError && (
+                <div
+                  className="p-3 rounded-xl text-[0.8125rem]"
+                  style={{
+                    backgroundColor: 'var(--status-danger-bg)',
+                    color: 'var(--status-danger-ink)',
+                  }}
+                >
+                  {issueError}
+                </div>
+              )}
               <div>
                 <label htmlFor="rcp-num" className="block hig-footnote mb-1.5">
                   Official Receipt Number / Reference

@@ -1075,13 +1075,23 @@ export function SettingsAuditView() {
                     activeWorkspaceId ? `workspace=${activeWorkspaceId}&` : ''
                   }view=readonly`;
                   if (navigator.clipboard?.writeText) {
-                    void navigator.clipboard.writeText(shareUrl).then(() => {
-                      setViewerLinkCopied(true);
-                      setTimeout(() => setViewerLinkCopied(false), 2500);
-                    });
+                    void navigator.clipboard
+                      .writeText(shareUrl)
+                      .then(() => {
+                        setViewerLinkCopied(true);
+                        setTimeout(() => setViewerLinkCopied(false), 2500);
+                      })
+                      .catch(() => {
+                        setViewerFeedback({
+                          tone: 'error',
+                          text: `Clipboard access was blocked by the browser. Copy this link manually: ${shareUrl}`,
+                        });
+                      });
                   } else {
-                    setViewerLinkCopied(true);
-                    setTimeout(() => setViewerLinkCopied(false), 2500);
+                    setViewerFeedback({
+                      tone: 'success',
+                      text: `Shareable read-only link: ${shareUrl}`,
+                    });
                   }
                 }}
                 className="hig-btn-secondary whitespace-nowrap shrink-0"

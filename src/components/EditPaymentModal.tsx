@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Clock, Plus, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { useRentalStore } from '../context/RentalStore';
 import type { PaymentAllocation, PaymentMethod } from '../types/rental';
 import { formatDateShort, formatDateTimeShort, formatNaira, formatTenantName, parseCurrencyValue } from '../utils/format';
@@ -12,6 +12,7 @@ import {
 import { calculateCommissionOnAllocations, checkDuplicateBankReference } from '../utils/rentalEngine';
 import { AddCycleObligationInline } from './AddCycleObligationInline';
 import { CurrencyInput } from './CurrencyInput';
+import { DeletePaymentConfirmModal, ReversePaymentModal } from './PaymentLifecycleModals';
 import { StatusBadge } from './StatusBadge';
 
 const RENT_YEAR_PRESETS = ['2024', '2025', '2026', '2027', '2028', '2025/2026', '2026/2027'];
@@ -22,6 +23,7 @@ export function EditPaymentModal() {
     editingPaymentId,
     setEditingPaymentId,
     editPayment,
+    restorePayment,
   } = useRentalStore();
 
   const payment = useMemo(
@@ -48,6 +50,8 @@ export function EditPaymentModal() {
   const [allocMap, setAllocMap] = useState<Record<string, number>>({});
   const [showAddCycle, setShowAddCycle] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [confirmReverseOpen, setConfirmReverseOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Populate form when opening for a payment
   useEffect(() => {
@@ -63,6 +67,8 @@ export function EditPaymentModal() {
     setEditReason('');
     setShowAddCycle(false);
     setErrorMsg('');
+    setConfirmReverseOpen(false);
+    setConfirmDeleteOpen(false);
 
     const nextAllocMap: Record<string, number> = {};
     for (const a of payment.allocations) {
@@ -648,27 +654,96 @@ export function EditPaymentModal() {
           </div>
 
           <div
-            className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t"
+            className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t"
             style={{ borderColor: 'var(--border-hairline)' }}
           >
-            <button
-              type="button"
-              onClick={() => setEditingPaymentId(null)}
-              className="hig-btn-secondary"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={parsedAmount <= 0 || allocatedTotal > parsedAmount + 0.01}
-              className="hig-btn-primary"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Save Reconciliation Changes</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {payment.status === 'Confirmed' ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmReverseOpen(true)}
+                  className="min-h-[44px] px-3.5 rounded-xl text-[0.875rem] font-medium inline-flex items-center gap-1.5 transition-colors hover:opacity-90"
+                  style={{
+                    backgroundColor: 'var(--status-warning-bg)',
+                    color: 'var(--status-warning-ink)',
+                  }}
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Reverse</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = restorePayment(payment.id, 'Reversal undone from edit dialog');
+                    if (!res.ok) {
+                      setErrorMsg(res.error || 'Could not undo reversal.');
+                      return;
+                    }
+                    setEditingPaymentId(null);
+                  }}
+                  className="min-h-[44px] px-3.5 rounded-xl text-[0.875rem] font-medium inline-flex items-center gap-1.5 transition-colors hover:opacity-90"
+                  style={{
+                    backgroundColor: 'var(--status-success-bg)',
+                    color: 'var(--status-success-ink)',
+                  }}
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Undo Reversal</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOpen(true)}
+                className="min-h-[44px] px-3.5 rounded-xl text-[0.875rem] font-medium inline-flex items-center gap-1.5 transition-colors hover:opacity-90"
+                style={{
+                  backgroundColor: 'var(--status-danger-bg)',
+                  color: 'var(--status-danger-ink)',
+                }}
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Delete</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setEditingPaymentId(null)}
+                className="hig-btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={parsedAmount <= 0 || allocatedTotal > parsedAmount + 0.01 || payment.status === 'Reversed'}
+                className="hig-btn-primary"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Save Reconciliation Changes</span>
+              </button>
+            </div>
           </div>
         </form>
       </div>
+
+      <ReversePaymentModal
+        paymentId={confirmReverseOpen ? payment.id : null}
+        onClose={() => setConfirmReverseOpen(false)}
+        onSuccess={() => {
+          setConfirmReverseOpen(false);
+          setEditingPaymentId(null);
+        }}
+      />
+
+      <DeletePaymentConfirmModal
+        paymentId={confirmDeleteOpen ? payment.id : null}
+        onClose={() => setConfirmDeleteOpen(false)}
+        onDeleted={() => {
+          setConfirmDeleteOpen(false);
+          setEditingPaymentId(null);
+        }}
+      />
     </div>
   );
 }
