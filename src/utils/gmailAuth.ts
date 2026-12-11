@@ -8,12 +8,13 @@ import {
 import { auth } from '../lib/firebase';
 
 export const GMAIL_SCOPES = ['https://www.googleapis.com/auth/gmail.send'];
-export const CALENDAR_SCOPES = [
-  'https://www.googleapis.com/auth/calendar',
-  'https://www.googleapis.com/auth/calendar.events',
-  'https://www.googleapis.com/auth/calendar.readonly',
-  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
-];
+// Least privilege: the app only creates/reads/updates/deletes events on the
+// user's primary calendar (server.ts → /calendars/primary/events), which
+// `calendar.events` fully covers. The broader `calendar`, `calendar.readonly`
+// and `calendar.calendarlist.readonly` scopes were unused and are dropped to
+// shrink consent friction and the blast radius of a leaked token. (Existing
+// users who already granted a broader scope are unaffected.)
+export const CALENDAR_SCOPES = ['https://www.googleapis.com/auth/calendar.events'];
 export const WORKSPACE_SCOPES = [...GMAIL_SCOPES, ...CALENDAR_SCOPES];
 
 const provider = new GoogleAuthProvider();
