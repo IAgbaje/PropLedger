@@ -23,7 +23,13 @@ import {
 } from '../utils/multiYearArrears';
 import { getObligationCategoryLabel } from '../utils/paymentReconciliation';
 import { diffDays } from '../utils/rentalEngine';
-import { rankPriorityActions, type PriorityAction } from '../utils/overviewPriority';
+import {
+  OVERVIEW_PRIORITY_DISMISSED_KEY,
+  rankPriorityActions,
+  readPriorityDismissed,
+  writePriorityDismissed,
+  type PriorityAction,
+} from '../utils/overviewPriority';
 import { OverviewPriorityActions, type DecisionChip } from './OverviewPriorityActions';
 import { StatusBadge } from './StatusBadge';
 import {
@@ -106,6 +112,26 @@ export function DashboardView() {
   const [searchQuery, setSearchQuery] = useState('');
   const [dueUrgencyFilter, setDueUrgencyFilter] = useState<'All' | NextRentDueUrgency>('All');
   const [showAllUpcomingDues, setShowAllUpcomingDues] = useState(false);
+  const [priorityDismissed, setPriorityDismissed] = useState<boolean>(() =>
+    readPriorityDismissed(
+      typeof window !== 'undefined' ? window.localStorage : undefined,
+      OVERVIEW_PRIORITY_DISMISSED_KEY
+    )
+  );
+
+  const handleDismissPriority = () => {
+    setPriorityDismissed(true);
+    if (typeof window !== 'undefined') {
+      writePriorityDismissed(window.localStorage, OVERVIEW_PRIORITY_DISMISSED_KEY, true);
+    }
+  };
+
+  const handleRestorePriority = () => {
+    setPriorityDismissed(false);
+    if (typeof window !== 'undefined') {
+      writePriorityDismissed(window.localStorage, OVERVIEW_PRIORITY_DISMISSED_KEY, false);
+    }
+  };
 
   const arrearsMap = useMemo(
     () => buildAllTenantArrearsMap(state.tenants, computedObligations),
@@ -371,10 +397,12 @@ export function DashboardView() {
         id: `arrears-${tid}`,
         kind: 'overdue-arrears',
         tenantId: tid,
+        unitCode: unitCodeOf(tid),
+        badgeLabel: 'Overdue',
         amount: v.amount,
         ageDays: v.maxDays,
-        title: `Chase ${formatNaira(v.amount)} · ${unitCodeOf(tid)} — ${nameOf(tid)}`,
-        subtitle: `Overdue ${v.maxDays}d · oldest due ${formatDateShort(v.oldest)}`,
+        title: nameOf(tid),
+        subtitle: `${v.maxDays}d overdue · oldest due ${formatDateShort(v.oldest)}`,
         recommendedAction: 'message',
       });
     }
@@ -390,9 +418,11 @@ export function DashboardView() {
         id: `promise-${ec.commitment.id}`,
         kind: 'breached-promise',
         tenantId: ec.commitment.tenantId,
+        unitCode: unitCodeOf(ec.commitment.tenantId),
+        badgeLabel: 'Broken Promise',
         amount: shortfall,
         ageDays: Math.max(0, diffDays(deadline, state.referenceDate)),
-        title: `Broken promise ${formatNaira(shortfall)} · ${nameOf(ec.commitment.tenantId)}`,
+        title: nameOf(ec.commitment.tenantId),
         subtitle: `Promised ${formatNaira(ec.commitment.promisedAmount)} by ${formatDateShort(deadline)}`,
         recommendedAction: 'message',
       });
@@ -405,9 +435,12 @@ export function DashboardView() {
         id: `receipt-${r.id}`,
         kind: 'sla-receipt',
         tenantId: r.tenantId,
+        unitId: r.unitId,
+        unitCode: unitCodeOf(r.tenantId),
+        badgeLabel: 'Receipt SLA',
         amount: r.amount,
         ageDays: Math.max(0, diffDays(slaDay, state.referenceDate)),
-        title: `Issue receipt ${formatNaira(r.amount)} · ${nameOf(r.tenantId)}`,
+        title: nameOf(r.tenantId),
         subtitle: `Receipt SLA passed ${formatDateShort(slaDay)}`,
         recommendedAction: 'issue-receipt',
       });
@@ -419,9 +452,11 @@ export function DashboardView() {
         kind: 'renewal-due',
         tenantId: d.tenantId,
         unitId: d.unitId,
+        unitCode: d.unitCode,
+        badgeLabel: 'Renewal ≤30d',
         amount: d.amountRemaining > 0 ? d.amountRemaining : d.expectedAmount,
         ageDays: 0,
-        title: `Renewal due ${formatNaira(d.expectedAmount)} · ${d.unitCode} — ${d.tenantName}`,
+        title: d.tenantName,
         subtitle: `Due ${formatDateShort(d.dueDate)} (${d.daysUntilDue}d) · ${d.source}`,
         recommendedAction: 'review-renewal',
       });
@@ -600,24 +635,27 @@ export function DashboardView() {
             {state.units.length} units occupied
           </p>
         </div>
-        <div className="flex items-center gap-2 hig-footnote shrink-0">
+        <div className="flex flex-wrap items-center gap-2 hig-footnote shrink-0">
           <span>Collection rate</span>
           <span className="font-mono-nums font-semibold text-[var(--ink-primary)]">{collectionRate}%</span>
           <span aria-hidden="true">·</span>
           <span>Grace period {state.settings.gracePeriodDays}d</span>
+          {priorityDismissed && (
+            <>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={handleRestorePriority}
+                className="text-[var(--accent-ink)] font-medium hover:underline underline-offset-2 whitespace-nowrap"
+              >
+                Show priority actions
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Decision-first band: what needs action now */}
-      <OverviewPriorityActions
-        title="Priority actions"
-        chips={decisionChips}
-        actions={priorityActions}
-        onAction={handlePriorityAction}
-        emptyMessage="No overdue arrears, SLA-breaching receipts, broken promises or imminent renewals — you’re current."
-      />
-
-      {/* Primary KPI Grid */}
+      {/* Primary KPI Grid (Anchors the top of Overview above the fold) */}
       <section
         aria-label="Primary financial metrics"
         className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
@@ -734,6 +772,19 @@ export function DashboardView() {
           </div>
         </div>
       </section>
+
+      {/* Compact, dismissible Priority Actions band */}
+      {!priorityDismissed && (
+        <OverviewPriorityActions
+          title="Priority actions"
+          subtitle="Highest-leverage follow-ups ranked by amount at risk and days overdue"
+          chips={decisionChips}
+          actions={priorityActions}
+          onAction={handlePriorityAction}
+          onDismiss={handleDismissPriority}
+          emptyMessage="No overdue arrears, SLA-breaching receipts, broken promises or imminent renewals — you’re current."
+        />
+      )}
 
       {/* Prominent Multi-Year & Multiple-Dues Debtors Watchlist */}
       <section

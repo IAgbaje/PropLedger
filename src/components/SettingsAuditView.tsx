@@ -19,6 +19,7 @@ import {
   Type,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { useIntegrations } from '../context/IntegrationContext';
 import { useRentalStore } from '../context/RentalStore';
@@ -32,6 +33,7 @@ import type {
 import { exportFilteredCsv } from '../utils/csvExport';
 import { formatDateTimeShort, formatNaira, formatTenantName, parseCurrencyValue } from '../utils/format';
 import { calculateSmsSegments, interpolateTemplate } from '../utils/messaging';
+import { STAKEHOLDER_ROLES } from '../utils/stakeholderContacts';
 import { CurrencyInput } from './CurrencyInput';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { StatusBadge } from './StatusBadge';
@@ -75,6 +77,7 @@ export function SettingsAuditView() {
     deleteSmsTemplate,
     updateContact,
     addContact,
+    deleteContact,
     resetDemoData,
   } = useRentalStore();
   const {
@@ -119,11 +122,27 @@ export function SettingsAuditView() {
   const [unitRateToast, setUnitRateToast] = useState('');
   const tplTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // New contact inline
+  // New contact inline & Edit Stakeholder Modal state
   const [cName, setCName] = useState('');
   const [cRole, setCRole] = useState<StakeholderRole>('Additional Contact');
   const [cPhone, setCPhone] = useState('');
   const [cEmail, setCEmail] = useState('');
+  const [contactFeedback, setContactFeedback] = useState<{
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
+  const [editContactName, setEditContactName] = useState('');
+  const [editContactRole, setEditContactRole] = useState<StakeholderRole>('Additional Contact');
+  const [editContactPhone, setEditContactPhone] = useState('');
+  const [editContactEmail, setEditContactEmail] = useState('');
+  const [editContactSms, setEditContactSms] = useState(false);
+  const [editContactEmailEnabled, setEditContactEmailEnabled] = useState(false);
+  const [editContactEscalations, setEditContactEscalations] = useState(false);
+  const [editContactPrimaryIssuer, setEditContactPrimaryIssuer] = useState(false);
+  const [editContactBackupEscalation, setEditContactBackupEscalation] = useState(false);
+  const [editContactError, setEditContactError] = useState('');
+  const [confirmDeleteContact, setConfirmDeleteContact] = useState(false);
 
   // Custom payment category inline builder & cleanup feedback
   const [catLabel, setCatLabel] = useState('');
@@ -174,8 +193,7 @@ export function SettingsAuditView() {
 
   const handleAddContact = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cName.trim()) return;
-    addContact({
+    const res = addContact({
       name: cName.trim(),
       role: cRole,
       phone: cPhone.trim(),
@@ -184,9 +202,89 @@ export function SettingsAuditView() {
       emailEnabled: Boolean(cEmail.trim()),
       receivesArrearsEscalations: cRole === 'Lawyer' || cRole === 'Additional Contact',
     });
+    if (!res.ok) {
+      setContactFeedback({ tone: 'error', text: res.error || 'Unable to add stakeholder.' });
+      return;
+    }
+    setContactFeedback({
+      tone: 'success',
+      text: `Added stakeholder "${cName.trim()}" (${cRole}).`,
+    });
     setCName('');
     setCPhone('');
     setCEmail('');
+    setTimeout(() => setContactFeedback(null), 3500);
+  };
+
+  const handleOpenEditContact = (contactId: string) => {
+    const target = state.contacts.find((c) => c.id === contactId);
+    if (!target) return;
+    setEditingContactId(target.id);
+    setEditContactName(target.name);
+    setEditContactRole(target.role);
+    setEditContactPhone(target.phone);
+    setEditContactEmail(target.email);
+    setEditContactSms(target.smsEnabled);
+    setEditContactEmailEnabled(target.emailEnabled);
+    setEditContactEscalations(target.receivesArrearsEscalations);
+    setEditContactPrimaryIssuer(Boolean(target.isPrimaryReceiptIssuer));
+    setEditContactBackupEscalation(Boolean(target.isBackupEscalation));
+    setEditContactError('');
+    setConfirmDeleteContact(false);
+  };
+
+  const handleCloseEditContact = () => {
+    setEditingContactId(null);
+    setEditContactError('');
+    setConfirmDeleteContact(false);
+  };
+
+  const handleSaveEditContact = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingContactId) return;
+    const res = updateContact(editingContactId, {
+      name: editContactName,
+      role: editContactRole,
+      phone: editContactPhone,
+      email: editContactEmail,
+      smsEnabled: Boolean(editContactPhone.trim()) && editContactSms,
+      emailEnabled: Boolean(editContactEmail.trim()) && editContactEmailEnabled,
+      receivesArrearsEscalations: editContactEscalations,
+      isPrimaryReceiptIssuer: editContactRole === 'Receipt Issuer' && editContactPrimaryIssuer,
+      isBackupEscalation: editContactBackupEscalation,
+    });
+    if (!res.ok) {
+      setEditContactError(res.error || 'Could not update stakeholder contact.');
+      return;
+    }
+    const savedName = editContactName.trim();
+    setEditingContactId(null);
+    setEditContactError('');
+    setConfirmDeleteContact(false);
+    setContactFeedback({
+      tone: 'success',
+      text: `Updated stakeholder "${savedName}".`,
+    });
+    setTimeout(() => setContactFeedback(null), 3500);
+  };
+
+  const handleDeleteEditContact = () => {
+    if (!editingContactId) return;
+    const target = state.contacts.find((c) => c.id === editingContactId);
+    const res = deleteContact(editingContactId);
+    if (!res.ok) {
+      setEditContactError(res.error || 'Could not remove stakeholder.');
+      setConfirmDeleteContact(false);
+      return;
+    }
+    setEditingContactId(null);
+    setEditContactError('');
+    setConfirmDeleteContact(false);
+    setContactFeedback({
+      tone: 'success',
+      text: `Removed stakeholder "${target?.name || 'Contact'}".`,
+    });
+    setTimeout(() => setContactFeedback(null), 3500);
   };
 
   const handleInsertTemplatePlaceholder = (token: string) => {
@@ -1575,6 +1673,33 @@ export function SettingsAuditView() {
 
       {subTab === 'contacts' && (
         <div className="space-y-6">
+          {contactFeedback && (
+            <div
+              role="status"
+              className="p-3.5 rounded-xl text-[0.875rem] flex items-center justify-between gap-3"
+              style={{
+                backgroundColor:
+                  contactFeedback.tone === 'success'
+                    ? 'var(--status-success-bg)'
+                    : 'var(--status-danger-bg)',
+                color:
+                  contactFeedback.tone === 'success'
+                    ? 'var(--status-success-ink)'
+                    : 'var(--status-danger-ink)',
+              }}
+            >
+              <span>{contactFeedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setContactFeedback(null)}
+                aria-label="Dismiss stakeholder notice"
+                className="p-1 rounded-lg hover:opacity-80"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           <div className="hig-card overflow-hidden">
             {/* Mobile Stacked Cards */}
             <div className="md:hidden divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -1588,8 +1713,15 @@ export function SettingsAuditView() {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <span className="hig-headline block truncate">{c.name}</span>
-                        <span className="hig-footnote font-mono-nums block">{c.phone}</span>
-                        <span className="hig-footnote block truncate">{c.email}</span>
+                        {(c.isPrimaryReceiptIssuer || c.isBackupEscalation) && (
+                          <span className="hig-caption block mt-0.5">
+                            {c.isPrimaryReceiptIssuer && 'Primary Receipt Issuer'}
+                            {c.isPrimaryReceiptIssuer && c.isBackupEscalation && ' · '}
+                            {c.isBackupEscalation && 'Backup / Escalation Contact'}
+                          </span>
+                        )}
+                        {c.phone && <span className="hig-footnote font-mono-nums block mt-0.5">{c.phone}</span>}
+                        {c.email && <span className="hig-footnote block truncate">{c.email}</span>}
                       </div>
                       <StatusBadge label={c.role} tone="neutral" />
                     </div>
@@ -1598,6 +1730,7 @@ export function SettingsAuditView() {
                         <input
                           type="checkbox"
                           checked={c.smsEnabled}
+                          disabled={!c.phone}
                           onChange={(e) => updateContact(c.id, { smsEnabled: e.target.checked })}
                           className="w-4 h-4 rounded"
                         />
@@ -1607,6 +1740,7 @@ export function SettingsAuditView() {
                         <input
                           type="checkbox"
                           checked={c.emailEnabled}
+                          disabled={!c.email}
                           onChange={(e) => updateContact(c.id, { emailEnabled: e.target.checked })}
                           className="w-4 h-4 rounded"
                         />
@@ -1624,25 +1758,37 @@ export function SettingsAuditView() {
                         <span>Escalate</span>
                       </label>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openComposerFor({
-                          directoryRecipientIds: [`contact:${c.id}`],
-                          channelMode: c.email && c.phone ? 'Both' : c.email ? 'Email' : 'SMS',
-                          intent:
-                            c.role === 'Lawyer'
-                              ? 'Legal Escalation'
-                              : c.role === 'Receipt Issuer'
-                              ? 'Receipt Issuance'
-                              : 'Custom Notice',
-                        })
-                      }
-                      className="hig-btn-secondary w-full"
-                    >
-                      <Send className="w-4 h-4" />
-                      <span>Message</span>
-                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditContact(c.id)}
+                        aria-label={`Edit stakeholder ${c.name}`}
+                        className="hig-btn-secondary w-full"
+                      >
+                        <Pencil className="w-4 h-4" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openComposerFor({
+                            directoryRecipientIds: [`contact:${c.id}`],
+                            channelMode: c.email && c.phone ? 'Both' : c.email ? 'Email' : 'SMS',
+                            intent:
+                              c.role === 'Lawyer'
+                                ? 'Legal Escalation'
+                                : c.role === 'Receipt Issuer'
+                                ? 'Receipt Issuance'
+                                : 'Custom Notice',
+                          })
+                        }
+                        aria-label={`Message ${c.name}`}
+                        className="hig-btn-secondary w-full"
+                      >
+                        <Send className="w-4 h-4" />
+                        <span>Message</span>
+                      </button>
+                    </div>
                   </div>
                 ))
               )}
@@ -1662,7 +1808,7 @@ export function SettingsAuditView() {
                     <th className="py-3 px-4 text-center">SMS</th>
                     <th className="py-3 px-4 text-center">Email</th>
                     <th className="py-3 px-4 text-center">Arrears Escalation</th>
-                    <th className="py-3 px-5 text-right">Message</th>
+                    <th className="py-3 px-5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y text-[0.875rem]" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -1682,6 +1828,7 @@ export function SettingsAuditView() {
                           {(c.isPrimaryReceiptIssuer || c.isBackupEscalation) && (
                             <span className="hig-caption block mt-0.5">
                               {c.isPrimaryReceiptIssuer && 'Primary Receipt Issuer'}
+                              {c.isPrimaryReceiptIssuer && c.isBackupEscalation && ' · '}
                               {c.isBackupEscalation && 'Backup / Escalation Contact'}
                             </span>
                           )}
@@ -1690,14 +1837,23 @@ export function SettingsAuditView() {
                           <StatusBadge label={c.role} tone="neutral" />
                         </td>
                         <td className="py-3.5 px-4 align-top hig-footnote">
-                          <span className="block font-mono-nums">{c.phone}</span>
-                          <span className="block mt-0.5">{c.email}</span>
+                          {c.phone ? (
+                            <span className="block font-mono-nums">{c.phone}</span>
+                          ) : (
+                            <span className="block text-[var(--ink-tertiary)]">No phone</span>
+                          )}
+                          {c.email ? (
+                            <span className="block mt-0.5">{c.email}</span>
+                          ) : (
+                            <span className="block mt-0.5 text-[var(--ink-tertiary)]">No email</span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-center align-middle">
                           <input
                             type="checkbox"
                             aria-label={`Enable SMS for ${c.name}`}
                             checked={c.smsEnabled}
+                            disabled={!c.phone}
                             onChange={(e) => updateContact(c.id, { smsEnabled: e.target.checked })}
                             className="w-4 h-4 rounded"
                           />
@@ -1707,6 +1863,7 @@ export function SettingsAuditView() {
                             type="checkbox"
                             aria-label={`Enable Email for ${c.name}`}
                             checked={c.emailEnabled}
+                            disabled={!c.email}
                             onChange={(e) => updateContact(c.id, { emailEnabled: e.target.checked })}
                             className="w-4 h-4 rounded"
                           />
@@ -1723,26 +1880,38 @@ export function SettingsAuditView() {
                           />
                         </td>
                         <td className="py-3.5 px-5 text-right align-middle">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openComposerFor({
-                                directoryRecipientIds: [`contact:${c.id}`],
-                                channelMode:
-                                  c.email && c.phone ? 'Both' : c.email ? 'Email' : 'SMS',
-                                intent:
-                                  c.role === 'Lawyer'
-                                    ? 'Legal Escalation'
-                                    : c.role === 'Receipt Issuer'
-                                    ? 'Receipt Issuance'
-                                    : 'Custom Notice',
-                              })
-                            }
-                            className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-surface-secondary)] whitespace-nowrap"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            <span>Message</span>
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditContact(c.id)}
+                              aria-label={`Edit stakeholder ${c.name}`}
+                              className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-surface-secondary)] whitespace-nowrap"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openComposerFor({
+                                  directoryRecipientIds: [`contact:${c.id}`],
+                                  channelMode:
+                                    c.email && c.phone ? 'Both' : c.email ? 'Email' : 'SMS',
+                                  intent:
+                                    c.role === 'Lawyer'
+                                      ? 'Legal Escalation'
+                                      : c.role === 'Receipt Issuer'
+                                      ? 'Receipt Issuance'
+                                      : 'Custom Notice',
+                                })
+                              }
+                              aria-label={`Message ${c.name}`}
+                              className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-surface-secondary)] whitespace-nowrap"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>Message</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -1757,45 +1926,62 @@ export function SettingsAuditView() {
             className="hig-card-inset p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
           >
             <div>
-              <label className="block hig-caption mb-1.5">Name</label>
+              <label htmlFor="new-stakeholder-name" className="block hig-caption mb-1.5">
+                Name
+              </label>
               <input
+                id="new-stakeholder-name"
                 type="text"
                 value={cName}
                 onChange={(e) => setCName(e.target.value)}
                 placeholder="Full name"
+                maxLength={120}
                 className="hig-input w-full"
                 required
               />
             </div>
             <div>
-              <label className="block hig-caption mb-1.5">Role</label>
+              <label htmlFor="new-stakeholder-role" className="block hig-caption mb-1.5">
+                Role
+              </label>
               <select
+                id="new-stakeholder-role"
                 value={cRole}
                 onChange={(e) => setCRole(e.target.value as StakeholderRole)}
                 className="hig-input w-full"
               >
-                <option value="Receipt Issuer">Receipt Issuer</option>
-                <option value="Lawyer">Lawyer</option>
-                <option value="Additional Contact">Additional Contact</option>
+                {STAKEHOLDER_ROLES.map((role) => (
+                  <option key={role} value={role}>
+                    {role}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
-              <label className="block hig-caption mb-1.5">Phone</label>
+              <label htmlFor="new-stakeholder-phone" className="block hig-caption mb-1.5">
+                Phone
+              </label>
               <input
+                id="new-stakeholder-phone"
                 type="text"
                 value={cPhone}
                 onChange={(e) => setCPhone(e.target.value)}
                 placeholder="+234..."
+                maxLength={40}
                 className="hig-input w-full"
               />
             </div>
             <div>
-              <label className="block hig-caption mb-1.5">Email</label>
+              <label htmlFor="new-stakeholder-email" className="block hig-caption mb-1.5">
+                Email
+              </label>
               <input
+                id="new-stakeholder-email"
                 type="email"
                 value={cEmail}
                 onChange={(e) => setCEmail(e.target.value)}
                 placeholder="name@domain.ng"
+                maxLength={254}
                 className="hig-input w-full"
               />
             </div>
@@ -1803,6 +1989,266 @@ export function SettingsAuditView() {
               Add Contact
             </button>
           </form>
+
+          {editingContactId && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-[4px]"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="edit-stakeholder-title"
+            >
+              <div
+                className="hig-card w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-5"
+                style={{ boxShadow: 'var(--shadow-sheet)' }}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 id="edit-stakeholder-title" className="hig-title-2">
+                      Edit Stakeholder
+                    </h2>
+                    <p className="hig-footnote mt-0.5">
+                      Update stakeholder name, role, contact channels, and notification routing.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCloseEditContact}
+                    aria-label="Close edit stakeholder modal"
+                    className="hig-touch-icon shrink-0"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {editContactError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl text-[0.8125rem] font-medium"
+                    style={{
+                      backgroundColor: 'var(--status-danger-bg)',
+                      color: 'var(--status-danger-ink)',
+                    }}
+                  >
+                    {editContactError}
+                  </div>
+                )}
+
+                <form noValidate onSubmit={handleSaveEditContact} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label htmlFor="edit-stakeholder-name" className="block hig-caption mb-1.5">
+                        Stakeholder Name
+                      </label>
+                      <input
+                        id="edit-stakeholder-name"
+                        type="text"
+                        value={editContactName}
+                        onChange={(e) => setEditContactName(e.target.value)}
+                        maxLength={120}
+                        required
+                        className="hig-input w-full"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="edit-stakeholder-role" className="block hig-caption mb-1.5">
+                        Role
+                      </label>
+                      <select
+                        id="edit-stakeholder-role"
+                        value={editContactRole}
+                        onChange={(e) => {
+                          const nextRole = e.target.value as StakeholderRole;
+                          setEditContactRole(nextRole);
+                          if (nextRole !== 'Receipt Issuer') {
+                            setEditContactPrimaryIssuer(false);
+                          }
+                        }}
+                        className="hig-input w-full"
+                      >
+                        {STAKEHOLDER_ROLES.map((role) => (
+                          <option key={role} value={role}>
+                            {role}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label htmlFor="edit-stakeholder-phone" className="block hig-caption mb-1.5">
+                        Phone Number (SMS Channel)
+                      </label>
+                      <input
+                        id="edit-stakeholder-phone"
+                        type="text"
+                        value={editContactPhone}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const hadPhone = Boolean(editContactPhone.trim());
+                          setEditContactPhone(val);
+                          if (!val.trim()) {
+                            setEditContactSms(false);
+                          } else if (!hadPhone) {
+                            setEditContactSms(true);
+                          }
+                        }}
+                        placeholder="+234..."
+                        maxLength={40}
+                        className="hig-input w-full font-mono-nums"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="edit-stakeholder-email" className="block hig-caption mb-1.5">
+                        Email Address (Email Channel)
+                      </label>
+                      <input
+                        id="edit-stakeholder-email"
+                        type="email"
+                        value={editContactEmail}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const hadEmail = Boolean(editContactEmail.trim());
+                          setEditContactEmail(val);
+                          if (!val.trim()) {
+                            setEditContactEmailEnabled(false);
+                          } else if (!hadEmail) {
+                            setEditContactEmailEnabled(true);
+                          }
+                        }}
+                        placeholder="name@domain.ng"
+                        maxLength={254}
+                        className="hig-input w-full"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="hig-card-inset p-4 space-y-2.5">
+                    <span className="hig-caption font-semibold uppercase tracking-[0.03em] block">
+                      Channel Routing &amp; Designation
+                    </span>
+                    <label className="flex items-center gap-2.5 text-[0.875rem] text-[var(--ink-primary)] cursor-pointer min-h-[34px]">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editContactPhone.trim()) && editContactSms}
+                        disabled={!editContactPhone.trim()}
+                        onChange={(e) => setEditContactSms(e.target.checked)}
+                        className="w-4 h-4 rounded"
+                      />
+                      <span>
+                        SMS alerts enabled
+                        {!editContactPhone.trim() && (
+                          <span className="hig-caption ml-1.5">(add phone number first)</span>
+                        )}
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2.5 text-[0.875rem] text-[var(--ink-primary)] cursor-pointer min-h-[34px]">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editContactEmail.trim()) && editContactEmailEnabled}
+                        disabled={!editContactEmail.trim()}
+                        onChange={(e) => setEditContactEmailEnabled(e.target.checked)}
+                        className="w-4 h-4 rounded"
+                      />
+                      <span>
+                        Email alerts enabled
+                        {!editContactEmail.trim() && (
+                          <span className="hig-caption ml-1.5">(add email address first)</span>
+                        )}
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2.5 text-[0.875rem] text-[var(--ink-primary)] cursor-pointer min-h-[34px]">
+                      <input
+                        type="checkbox"
+                        checked={editContactEscalations}
+                        onChange={(e) => setEditContactEscalations(e.target.checked)}
+                        className="w-4 h-4 rounded"
+                      />
+                      <span>Receives arrears escalation alerts</span>
+                    </label>
+                    {editContactRole === 'Receipt Issuer' && (
+                      <label className="flex items-center gap-2.5 text-[0.875rem] text-[var(--ink-primary)] cursor-pointer min-h-[34px]">
+                        <input
+                          type="checkbox"
+                          checked={editContactPrimaryIssuer}
+                          onChange={(e) => setEditContactPrimaryIssuer(e.target.checked)}
+                          className="w-4 h-4 rounded"
+                        />
+                        <span>Primary Receipt Issuer (default for new payments)</span>
+                      </label>
+                    )}
+                    <label className="flex items-center gap-2.5 text-[0.875rem] text-[var(--ink-primary)] cursor-pointer min-h-[34px]">
+                      <input
+                        type="checkbox"
+                        checked={editContactBackupEscalation}
+                        onChange={(e) => setEditContactBackupEscalation(e.target.checked)}
+                        className="w-4 h-4 rounded"
+                      />
+                      <span>Backup / Escalation Contact</span>
+                    </label>
+                  </div>
+
+                  <div
+                    className="pt-4 border-t flex flex-wrap items-center justify-between gap-3"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    <div>
+                      {state.contacts.length > 1 &&
+                        (confirmDeleteContact ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={handleDeleteEditContact}
+                              className="min-h-[40px] px-3 rounded-xl text-[0.8125rem] font-semibold"
+                              style={{
+                                backgroundColor: 'var(--status-danger-ink)',
+                                color: '#FFFFFF',
+                              }}
+                            >
+                              Confirm Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteContact(false)}
+                              className="hig-btn-secondary !min-h-[40px]"
+                            >
+                              Keep
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteContact(true)}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl text-[0.8125rem] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--status-danger-bg)',
+                              color: 'var(--status-danger-ink)',
+                            }}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove</span>
+                          </button>
+                        ))}
+                    </div>
+
+                    <div className="flex items-center gap-2 ml-auto">
+                      <button
+                        type="button"
+                        onClick={handleCloseEditContact}
+                        className="hig-btn-secondary"
+                      >
+                        Cancel
+                      </button>
+                      <button type="submit" className="hig-btn-primary">
+                        <Save className="w-4 h-4" />
+                        <span>Save Stakeholder</span>
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

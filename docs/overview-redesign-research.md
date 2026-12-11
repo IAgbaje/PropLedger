@@ -25,11 +25,25 @@ Grounded in (a) the current implementation (`DashboardView.tsx`, `ViewerDashboar
 ## 2. Design principle: "Decision-first" Overview
 Every role's Overview opens with the same three-layer structure, tuned to that role:
 
-1. **Decision band (above the fold):** 3–5 outcome numbers + a *Do-next* list (ranked, actionable, each with a one-tap action). Answers "what needs me now?"
-2. **Diagnostic layer:** the 2–3 charts/tables that explain the band (why collection is down, where arrears concentrate).
-3. **Reference layer (collapsed by default):** the full ledgers/tables for drill-down.
+1. **Financial & portfolio anchor (above the fold):** the 4 primary KPI cards establish portfolio standing (`Expected`, `Collected`, `Outstanding`, `Payables / Receipts`) immediately under the page header.
+2. **Focus & Priority Actions band (compact, dismissible):** 4 evenly distributed signal tiles + top-ranked *Do-next* items (3 visible by default, expandable, and dismissible/restorable anytime). Answers "what needs me now?" without burying portfolio health.
+3. **Diagnostic & reference layer:** charts, multi-year watchlists, and full ledgers/tables for drill-down.
 
-This keeps all current richness but demotes it below the decision. Swift decisions come from *ranking and defaults*, not more charts.
+### 2.1 Refinement Decision Log (2026-12-11 — Priority Actions UX Critique & Revision)
+**Why the first pass looked off in live review:**
+1. **Visual hierarchy inversion:** Placing a tall 6-row action queue *above* the 4 Primary Financial KPI cards pushed core portfolio metrics (`Expected Annual Rent`, `Rent Collected`, `Outstanding Balance`) below the fold and broke the balanced 4-column desktop grid.
+2. **Cramped summary chips & empty horizontal void:** Four small inline chips aligned left left ~60% of the card header row empty on desktop.
+3. **Robotic row copy & repetitive blue button wall:** Prefixing titles with `"Chase ₦178,000 · Unit — Name"` mixed action verbs, currency, unit codes, and tenant names into one string, while 6 solid accent-blue `Message ↗` buttons stacked vertically created visual fatigue and obscured urgency differences.
+4. **No user control to close:** Users who already know their priorities or want a clean financial overview could not dismiss the panel.
+
+**Decisions made (Apple HIG + Microsoft Fluent 2 rationale):**
+1. **Anchor with the 4-KPI Bento Grid first:** Primary financial metrics sit immediately beneath the Overview header so the eye lands on portfolio health first; **Priority Actions** moves directly beneath the KPI grid as a compact, scannable focus card (matching on both Admin `DashboardView` and Co-Manager `ViewerDashboardView`).
+2. **Even 4-column signal grid:** Replaced the cramped inline chips with a full-width responsive 4-column grid (`grid-cols-2 lg:grid-cols-4`) matching the KPI grid cadence above it.
+3. **Structured scannable rows & restrained CTAs:** Separated semantic category tag (`Overdue`, `Broken Promise`, `Receipt SLA`, `Renewal ≤30d`), tenant name + unit code, contextual reason, right-aligned tabular `₦` amount, and calm secondary outline action buttons. Capped initial view at **3 items** with an inline `"Show all N"` toggle to avoid scrolling bloat.
+4. **Always dismissible & restorable (`Dismiss` / `Show priority actions`):** Added an explicit `Dismiss` action on the card persisted per-surface in `localStorage`, plus a discreet restore control in the Overview header so managers can hide or reopen Priority Actions anytime.
+5. **Stakeholder Directory Parity (Settings & Audit):** Alongside Overview polish, added full inline/modal editing for existing stakeholder contacts (Name, Role across all 4 `StakeholderRole` options, Phone/Email channels, routing preferences, Primary Receipt Issuer / Backup flags, and safe removal with audit trail logging).
+
+This keeps all current richness while restoring calm above-the-fold scannability and operator control.
 
 ---
 

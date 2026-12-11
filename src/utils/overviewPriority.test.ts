@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  OVERVIEW_PRIORITY_DISMISSED_KEY,
   rankPriorityActions,
+  readPriorityDismissed,
   scorePriorityAction,
+  writePriorityDismissed,
   type PriorityAction,
+  type StorageLike,
 } from './overviewPriority';
 
 function action(over: Partial<PriorityAction>): PriorityAction {
@@ -63,3 +67,38 @@ test('ties on score fall back to raw amount', () => {
   const ranked = rankPriorityActions([a, b], 2);
   assert.equal(ranked[0].id, 'b');
 });
+
+test('priority dismissal helpers persist and clear cleanly across errors', () => {
+  const map = new Map<string, string>();
+  const storage: StorageLike = {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => map.set(k, v),
+    removeItem: (k) => {
+      map.delete(k);
+    },
+  };
+
+  assert.equal(readPriorityDismissed(undefined, OVERVIEW_PRIORITY_DISMISSED_KEY), false);
+  assert.equal(readPriorityDismissed(storage, OVERVIEW_PRIORITY_DISMISSED_KEY), false);
+
+  writePriorityDismissed(storage, OVERVIEW_PRIORITY_DISMISSED_KEY, true);
+  assert.equal(readPriorityDismissed(storage, OVERVIEW_PRIORITY_DISMISSED_KEY), true);
+
+  writePriorityDismissed(storage, OVERVIEW_PRIORITY_DISMISSED_KEY, false);
+  assert.equal(readPriorityDismissed(storage, OVERVIEW_PRIORITY_DISMISSED_KEY), false);
+
+  const throwingStorage: StorageLike = {
+    getItem: () => {
+      throw new Error('blocked');
+    },
+    setItem: () => {
+      throw new Error('quota');
+    },
+    removeItem: () => {
+      throw new Error('blocked');
+    },
+  };
+  assert.equal(readPriorityDismissed(throwingStorage, OVERVIEW_PRIORITY_DISMISSED_KEY), false);
+  assert.doesNotThrow(() => writePriorityDismissed(throwingStorage, OVERVIEW_PRIORITY_DISMISSED_KEY, true));
+});
+

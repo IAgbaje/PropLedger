@@ -22,6 +22,8 @@ export interface PriorityAction {
   kind: PriorityActionKind;
   tenantId?: string;
   unitId?: string;
+  unitCode?: string;
+  badgeLabel?: string;
   /** Naira at stake for this item (outstanding, shortfall, receipt amount, or expected rent). */
   amount: number;
   /** Urgency in days: days overdue, days over SLA, or days until a renewal is due. */
@@ -64,3 +66,39 @@ export function rankPriorityActions(actions: PriorityAction[], limit = 6): Prior
     .slice(0, Math.max(0, limit))
     .map((x) => x.a);
 }
+
+export const OVERVIEW_PRIORITY_DISMISSED_KEY = 'propledger_overview_priority_dismissed_v1';
+export const VIEWER_PRIORITY_DISMISSED_KEY = 'propledger_viewer_priority_dismissed_v1';
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export function readPriorityDismissed(storage: StorageLike | undefined, key: string): boolean {
+  if (!storage) return false;
+  try {
+    return storage.getItem(key) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writePriorityDismissed(
+  storage: StorageLike | undefined,
+  key: string,
+  dismissed: boolean
+): void {
+  if (!storage) return;
+  try {
+    if (dismissed) {
+      storage.setItem(key, 'true');
+    } else {
+      storage.removeItem(key);
+    }
+  } catch {
+    // ignore storage quota/privacy mode errors
+  }
+}
+

@@ -21,7 +21,13 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 import { StatusBadge } from './StatusBadge';
 import { SearchInput } from './TableToolbarControls';
 import { ViewerLegalPanel } from './ViewerLegalPanel';
-import { rankPriorityActions, type PriorityAction } from '../utils/overviewPriority';
+import {
+  rankPriorityActions,
+  readPriorityDismissed,
+  VIEWER_PRIORITY_DISMISSED_KEY,
+  writePriorityDismissed,
+  type PriorityAction,
+} from '../utils/overviewPriority';
 import { OverviewPriorityActions, type DecisionChip } from './OverviewPriorityActions';
 
 type ViewerSectionTab = 'units' | 'next-dues' | 'arrears' | 'receipts';
@@ -78,6 +84,26 @@ export function ViewerDashboardView() {
   const [dueUrgencyFilter, setDueUrgencyFilter] = useState<'all' | NextRentDueUrgency>('all');
   const [arrearsOnlyOverdue, setArrearsOnlyOverdue] = useState(false);
   const [receiptFilter, setReceiptFilter] = useState<'all' | 'issued' | 'pending'>('all');
+  const [priorityDismissed, setPriorityDismissed] = useState<boolean>(() =>
+    readPriorityDismissed(
+      typeof window !== 'undefined' ? window.localStorage : undefined,
+      VIEWER_PRIORITY_DISMISSED_KEY
+    )
+  );
+
+  const handleDismissPriority = () => {
+    setPriorityDismissed(true);
+    if (typeof window !== 'undefined') {
+      writePriorityDismissed(window.localStorage, VIEWER_PRIORITY_DISMISSED_KEY, true);
+    }
+  };
+
+  const handleRestorePriority = () => {
+    setPriorityDismissed(false);
+    if (typeof window !== 'undefined') {
+      writePriorityDismissed(window.localStorage, VIEWER_PRIORITY_DISMISSED_KEY, false);
+    }
+  };
 
   const q = search.trim().toLowerCase();
 
@@ -179,12 +205,12 @@ export function ViewerDashboardView() {
         kind: 'overdue-arrears',
         tenantId: row.tenantId,
         unitId: row.unitId,
+        unitCode: row.unitCode,
+        badgeLabel: 'Overdue',
         amount: row.overdueAmount,
         ageDays: row.maxDaysPastDue,
         title: row.tenantDisplayName,
-        subtitle: `${row.unitCode} · ${
-          months >= 1 ? `${months}mo overdue` : `${row.maxDaysPastDue}d overdue`
-        } · ${formatNaira(row.overdueAmount)}`,
+        subtitle: `${months >= 1 ? `${months}mo overdue` : `${row.maxDaysPastDue}d overdue`}`,
         recommendedAction: 'message',
       });
     }
@@ -197,10 +223,12 @@ export function ViewerDashboardView() {
         kind: 'renewal-due',
         tenantId: due.tenantId,
         unitId: due.unitId,
+        unitCode: due.unitCode,
+        badgeLabel: 'Renewal ≤30d',
         amount,
         ageDays: Math.max(0, 30 - due.daysUntilDue),
         title: due.tenantName,
-        subtitle: `${due.unitCode} · due in ${due.daysUntilDue}d · ${due.periodLabel}`,
+        subtitle: `Due in ${due.daysUntilDue}d · ${due.periodLabel}`,
         recommendedAction: 'review-renewal',
       });
     }
@@ -472,20 +500,6 @@ export function ViewerDashboardView() {
         )}
       </div>
 
-      {lens === 'operations' && (
-        <OverviewPriorityActions
-          title="What needs attention"
-          chips={viewerDecisionChips}
-          actions={viewerPriorityActions}
-          readOnly
-          emptyMessage="No overdue rent or imminent renewals in this portfolio right now."
-        />
-      )}
-
-      {lens === 'legal' && (
-        <ViewerLegalPanel summary={viewerSummary} settings={state.settings} />
-      )}
-
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
         <div className="hig-card p-4 sm:p-5 space-y-1.5 sm:space-y-2">
@@ -589,6 +603,33 @@ export function ViewerDashboardView() {
           </p>
         </div>
       </div>
+
+      {lens === 'operations' &&
+        (!priorityDismissed ? (
+          <OverviewPriorityActions
+            title="What needs attention"
+            subtitle="Read-only summary of overdue rent and imminent renewals"
+            chips={viewerDecisionChips}
+            actions={viewerPriorityActions}
+            readOnly
+            onDismiss={handleDismissPriority}
+            emptyMessage="No overdue rent or imminent renewals in this portfolio right now."
+          />
+        ) : (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleRestorePriority}
+              className="hig-footnote text-[var(--accent-ink)] font-medium hover:underline underline-offset-2"
+            >
+              Show attention summary
+            </button>
+          </div>
+        ))}
+
+      {lens === 'legal' && (
+        <ViewerLegalPanel summary={viewerSummary} settings={state.settings} />
+      )}
 
       {/* Section Switcher & Search */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">

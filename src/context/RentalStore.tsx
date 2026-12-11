@@ -104,6 +104,12 @@ import {
 } from '../utils/viewerSummary';
 import { useIntegrations } from './IntegrationContext';
 import type { NavTab } from '../utils/headerActions';
+import {
+  applyStakeholderCreate,
+  applyStakeholderDelete,
+  applyStakeholderUpdate,
+  type StakeholderInput,
+} from '../utils/stakeholderContacts';
 
 export type { NavTab };
 
@@ -432,8 +438,9 @@ interface RentalContextValue {
     input: Omit<SmsTemplate, 'id' | 'updatedAt'> & { id?: string }
   ) => { ok: boolean; id?: string; error?: string };
   deleteSmsTemplate: (templateId: string) => void;
-  addContact: (contact: Omit<StakeholderContact, 'id'>) => void;
-  updateContact: (id: string, patch: Partial<StakeholderContact>) => void;
+  addContact: (contact: StakeholderInput) => { ok: boolean; error?: string };
+  updateContact: (id: string, patch: Partial<StakeholderContact>) => { ok: boolean; error?: string };
+  deleteContact: (id: string) => { ok: boolean; error?: string };
   addAuthorizedViewer: (email: string) => { ok: boolean; error?: string };
   removeAuthorizedViewer: (email: string) => { ok: boolean; error?: string };
   resetDemoData: () => void;
@@ -3128,44 +3135,36 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const addContact: RentalContextValue['addContact'] = (contact) => {
-    if (isReadOnlyRef.current) return;
-    const newC: StakeholderContact = { ...contact, id: uid('c') };
-    setState((prev) => ({
-      ...prev,
-      contacts: [...prev.contacts, newC],
-      auditLogs: [
-        makeAudit(
-          prev.property.managerName,
-          'Contact',
-          newC.id,
-          'Stakeholder Contact Added',
-          `Added ${newC.name} as ${newC.role}.`
-        ),
-        ...prev.auditLogs,
-      ],
-    }));
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
+    const res = applyStakeholderCreate(stateRef.current, contact, uid);
+    if (!res.ok || !res.state) {
+      return { ok: false, error: res.error || 'Could not add stakeholder contact.' };
+    }
+    stateRef.current = res.state;
+    setState(res.state);
+    return { ok: true };
   };
 
   const updateContact: RentalContextValue['updateContact'] = (id, patch) => {
-    if (isReadOnlyRef.current) return;
-    setState((prev) => {
-      const target = prev.contacts.find((c) => c.id === id);
-      if (!target) return prev;
-      return {
-        ...prev,
-        contacts: prev.contacts.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-        auditLogs: [
-          makeAudit(
-            prev.property.managerName,
-            'Contact',
-            id,
-            'Contact Routing Updated',
-            `Updated notification preferences for ${target.name} (${target.role}).`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
+    const res = applyStakeholderUpdate(stateRef.current, id, patch, uid);
+    if (!res.ok || !res.state) {
+      return { ok: false, error: res.error || 'Could not update stakeholder contact.' };
+    }
+    stateRef.current = res.state;
+    setState(res.state);
+    return { ok: true };
+  };
+
+  const deleteContact: RentalContextValue['deleteContact'] = (id) => {
+    if (isReadOnlyRef.current) return { ok: false, error: READ_ONLY_ERROR };
+    const res = applyStakeholderDelete(stateRef.current, id, uid);
+    if (!res.ok || !res.state) {
+      return { ok: false, error: res.error || 'Could not remove stakeholder contact.' };
+    }
+    stateRef.current = res.state;
+    setState(res.state);
+    return { ok: true };
   };
 
   const addAuthorizedViewer: RentalContextValue['addAuthorizedViewer'] = (rawEmail) => {
@@ -3342,6 +3341,7 @@ export function RentalProvider({ children }: { children: React.ReactNode }) {
         deleteSmsTemplate,
         addContact,
         updateContact,
+        deleteContact,
         addAuthorizedViewer,
         removeAuthorizedViewer,
         resetDemoData,
