@@ -21,6 +21,8 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 import { StatusBadge } from './StatusBadge';
 import { SearchInput } from './TableToolbarControls';
 import { ViewerLegalPanel } from './ViewerLegalPanel';
+import { rankPriorityActions, type PriorityAction } from '../utils/overviewPriority';
+import { OverviewPriorityActions, type DecisionChip } from './OverviewPriorityActions';
 
 type ViewerSectionTab = 'units' | 'next-dues' | 'arrears' | 'receipts';
 
@@ -163,6 +165,71 @@ export function ViewerDashboardView() {
       return searchable.includes(q);
     });
   }, [viewerSummary.receipts, receiptFilter, q]);
+
+  // Read-only decision band for the Operations (co-manager) lens: the same
+  // decision-first ranking the admin sees, built only from viewer-readable data
+  // and rendered without action CTAs.
+  const viewerPriorityActions = useMemo<PriorityAction[]>(() => {
+    const actions: PriorityAction[] = [];
+    for (const row of viewerSummary.arrears) {
+      if (!row.isOverdue || row.overdueAmount <= 0) continue;
+      const months = Math.floor(row.maxDaysPastDue / 30);
+      actions.push({
+        id: `arrears-${row.tenantId}-${row.unitId}`,
+        kind: 'overdue-arrears',
+        tenantId: row.tenantId,
+        unitId: row.unitId,
+        amount: row.overdueAmount,
+        ageDays: row.maxDaysPastDue,
+        title: row.tenantDisplayName,
+        subtitle: `${row.unitCode} · ${
+          months >= 1 ? `${months}mo overdue` : `${row.maxDaysPastDue}d overdue`
+        } · ${formatNaira(row.overdueAmount)}`,
+        recommendedAction: 'message',
+      });
+    }
+    for (const due of viewerSummary.upcomingDues) {
+      if (due.daysUntilDue < 0 || due.daysUntilDue > 30) continue;
+      const amount = due.amountRemaining > 0 ? due.amountRemaining : due.expectedAmount;
+      if (amount <= 0) continue;
+      actions.push({
+        id: `renewal-${due.id}`,
+        kind: 'renewal-due',
+        tenantId: due.tenantId,
+        unitId: due.unitId,
+        amount,
+        ageDays: Math.max(0, 30 - due.daysUntilDue),
+        title: due.tenantName,
+        subtitle: `${due.unitCode} · due in ${due.daysUntilDue}d · ${due.periodLabel}`,
+        recommendedAction: 'review-renewal',
+      });
+    }
+    return rankPriorityActions(actions, 6);
+  }, [viewerSummary.arrears, viewerSummary.upcomingDues]);
+
+  const viewerDecisionChips = useMemo<DecisionChip[]>(() => {
+    const k = viewerSummary.kpis;
+    const overdueSum = viewerSummary.arrears.reduce(
+      (s, r) => (r.isOverdue ? s + r.overdueAmount : s),
+      0
+    );
+    return [
+      { id: 'overdue', label: 'Overdue rent', value: formatNaira(overdueSum), tone: 'danger' },
+      {
+        id: 'overdue-tenants',
+        label: 'Overdue tenants',
+        value: String(k.overdueTenantsCount),
+        tone: 'warning',
+      },
+      { id: 'due-30', label: 'Due ≤30 days', value: String(k.dueWithin30DaysCount), tone: 'neutral' },
+      {
+        id: 'pending-receipts',
+        label: 'Receipts pending',
+        value: String(k.pendingReceiptsCount),
+        tone: 'warning',
+      },
+    ];
+  }, [viewerSummary.kpis, viewerSummary.arrears]);
 
   const handleSwitchAccount = async () => {
     await disconnectGmail();
@@ -404,6 +471,16 @@ export function ViewerDashboardView() {
           </div>
         )}
       </div>
+
+      {lens === 'operations' && (
+        <OverviewPriorityActions
+          title="What needs attention"
+          chips={viewerDecisionChips}
+          actions={viewerPriorityActions}
+          readOnly
+          emptyMessage="No overdue rent or imminent renewals in this portfolio right now."
+        />
+      )}
 
       {lens === 'legal' && (
         <ViewerLegalPanel summary={viewerSummary} settings={state.settings} />
