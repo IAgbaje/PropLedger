@@ -6,9 +6,11 @@ import {
   CheckCircle2,
   Eye,
   FileCheck2,
+  LayoutGrid,
   Lock,
   LogOut,
   RefreshCw,
+  Scale,
   ShieldAlert,
 } from 'lucide-react';
 import { useIntegrations } from '../context/IntegrationContext';
@@ -18,6 +20,7 @@ import type { NextRentDueUrgency } from '../utils/multiYearArrears';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { StatusBadge } from './StatusBadge';
 import { SearchInput } from './TableToolbarControls';
+import { ViewerLegalPanel } from './ViewerLegalPanel';
 
 type ViewerSectionTab = 'units' | 'next-dues' | 'arrears' | 'receipts';
 
@@ -68,6 +71,7 @@ export function ViewerDashboardView() {
     disconnectGmail,
   } = useIntegrations();
   const [section, setSection] = useState<ViewerSectionTab>('units');
+  const [lens, setLens] = useState<'operations' | 'legal'>('operations');
   const [search, setSearch] = useState('');
   const [dueUrgencyFilter, setDueUrgencyFilter] = useState<'all' | NextRentDueUrgency>('all');
   const [arrearsOnlyOverdue, setArrearsOnlyOverdue] = useState(false);
@@ -333,6 +337,42 @@ export function ViewerDashboardView() {
               View unit occupancy, upcoming rent due dates, outstanding arrears, and official receipt issuance status. Editing and administrative controls are disabled in this view.
             </p>
           </div>
+          <div
+            role="tablist"
+            aria-label="Dashboard lens"
+            className="inline-flex shrink-0 self-start rounded-xl p-0.5"
+            style={{
+              backgroundColor: 'var(--bg-surface-secondary)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            {(
+              [
+                { key: 'operations', label: 'Operations', Icon: LayoutGrid },
+                { key: 'legal', label: 'Legal & recovery', Icon: Scale },
+              ] as const
+            ).map(({ key, label, Icon }) => {
+              const active = lens === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setLens(key)}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[0.8125rem] font-semibold transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                    color: active ? 'var(--ink-primary)' : 'var(--ink-secondary)',
+                    boxShadow: active ? 'var(--shadow-card)' : 'none',
+                  }}
+                >
+                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {!gmailUser && (
@@ -364,6 +404,10 @@ export function ViewerDashboardView() {
           </div>
         )}
       </div>
+
+      {lens === 'legal' && (
+        <ViewerLegalPanel summary={viewerSummary} settings={state.settings} />
+      )}
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
