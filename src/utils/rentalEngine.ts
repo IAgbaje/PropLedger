@@ -385,36 +385,74 @@ function isValidIsoDate(str: string): boolean {
   );
 }
 
+/**
+ * Parses CSV text into headers + row objects.
+ *
+ * Single-pass RFC 4180-style scanner rather than a line-then-comma split, so it
+ * correctly handles the messy real-world spreadsheets this tool imports:
+ *  - fields quoted to contain commas, e.g. "Okafor, Jr";
+ *  - fields quoted to contain line breaks (multi-line notes/addresses) — the old
+ *    line-first split corrupted every following column when this happened;
+ *  - doubled quotes as an escaped quote char ("" -> ") per RFC 4180;
+ *  - CRLF, LF, or lone-CR line endings.
+ * Field values are trimmed and fully-blank lines are dropped, matching the prior
+ * behaviour so existing imports and validators are unaffected.
+ */
 export function parseCsvText(csvText: string): { headers: string[]; rows: Record<string, string>[] } {
-  const lines = csvText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-  if (lines.length === 0) return { headers: [], rows: [] };
+  const records: string[][] = [];
+  let field = '';
+  let record: string[] = [];
+  let inQuotes = false;
 
-  const splitLine = (line: string): string[] => {
-    const out: string[] = [];
-    let current = '';
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        inQuotes = !inQuotes;
-      } else if (ch === ',' && !inQuotes) {
-        out.push(current.trim());
-        current = '';
-      } else {
-        current += ch;
-      }
-    }
-    out.push(current.trim());
-    return out;
+  const pushField = () => {
+    record.push(field.trim());
+    field = '';
+  };
+  const pushRecord = () => {
+    pushField();
+    records.push(record);
+    record = [];
   };
 
-  const headers = splitLine(lines[0]).map((h) => h.trim());
+  for (let i = 0; i < csvText.length; i++) {
+    const ch = csvText[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (csvText[i + 1] === '"') {
+          field += '"';
+          i++; // consume the escaped quote
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      pushField();
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && csvText[i + 1] === '\n') i++; // consume LF of a CRLF pair
+      pushRecord();
+    } else {
+      field += ch;
+    }
+  }
+  // Flush any trailing field/record not terminated by a newline.
+  if (field.length > 0 || record.length > 0) {
+    pushRecord();
+  }
+
+  // Drop fully-empty records (blank lines), as the previous implementation did.
+  const nonEmpty = records.filter((r) => !r.every((c) => c === ''));
+  if (nonEmpty.length === 0) return { headers: [], rows: [] };
+
+  const headers = nonEmpty[0].map((h) => h.trim());
   const rows: Record<string, string>[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = splitLine(lines[i]);
+  for (let r = 1; r < nonEmpty.length; r++) {
+    const cols = nonEmpty[r];
     const record: Record<string, string> = {};
     headers.forEach((h, idx) => {
       record[h] = cols[idx] ?? '';

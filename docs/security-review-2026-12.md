@@ -48,10 +48,10 @@ Now that identity is verified, add: the SMS/SMTP/AI handlers should confirm the 
 
 ## P2 — Medium
 
-- **[P2-1] 🟡 CSV parser fragility** (`rentalEngine.ts:395`): no escaped-quote (`""`) or embedded-newline handling → silent column misalignment on financial imports. Use a tested parser (e.g. Papa Parse) or extend the state machine; add fixtures with quotes/newlines.
+- **[P2-1] ✅ CSV parser fragility** (`rentalEngine.ts` `parseCsvText`): rewritten as a single-pass RFC 4180 scanner that handles embedded commas, embedded newlines, doubled-quote escaping (`""`→`"`), and CRLF/LF/CR — fixing silent column misalignment on financial imports. Trim/blank-line behaviour preserved so existing imports are unaffected. Added 4 parser tests with quote/newline/CRLF fixtures.
 - **[P2-2] 🟡 Frozen, TZ-naive clock** (`RentalStore.tsx:803`): `nowIso = referenceDate + 'T12:58:00Z'` drives SLA/overdue/quiet-hours against a hardcoded UTC time while the property is WAT (UTC+1). Decide real-clock vs. reference-date simulation; make TZ-aware (`Africa/Lagos`).
 - **[P2-3] ✅ No `test` script / CI**: added `test`, `typecheck`, and `check` scripts to `package.json`. **Follow-up (🟡):** add a GitHub Action running `bun run check` + the `firestore.rules` emulator tests on PRs.
-- **[P2-4] 🟡 Upstream error passthrough** (`server.ts` `extractErrorDetails`): returns raw provider messages to clients. Map to generic messages; log details server-side.
+- **[P2-4] ✅ Upstream error passthrough** (`server.ts` `extractErrorDetails`): now logs the full error server-side and returns only a generic, status-appropriate message to the client (401/403, 429, other 4xx, 5xx), so socket errors, internal hosts/IPs and upstream URLs no longer leak to the browser. Deliberate provider validation messages (Gmail/Calendar/SMS) are returned directly at the call sites and remain user-actionable.
 - **[P2-5] 🟡 OAuth scope breadth** (`gmailAuth.ts:12`): requests full `.../auth/calendar` where `calendar.events` suffices. Minimise to reduce consent friction and blast radius.
 - **[P2-6] 🟡 Rules can't validate list elements past index 0** (`isOptViewerEmails`, rules:59): client sanitizes correctly, so only an owner bypassing the client on their own data is affected. Low severity; document.
 - **[P2-7] 🟡 Prompt-injection surface** (`server.ts` AI prompts): tenant-controlled fields are stringified into Gemini prompts. Human-in-the-loop review is the current control — keep it; never auto-send AI output unreviewed.
